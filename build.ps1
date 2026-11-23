@@ -181,6 +181,8 @@ def patch_axml_strings(data, replacements):
 
 repls = {
     'cn.zeldati.mixflipmod': target_pkg,
+    # libxposed looks up the service provider under the installed package name.
+    'cn.zeldati.mixflipmod.XposedService': f'{target_pkg}.XposedService',
     '1.0.8-flip2': target_ver
 }
 with zipfile.ZipFile('base_mod.apk', 'r') as zin, zipfile.ZipFile('unsigned.apk', 'w') as zout:
