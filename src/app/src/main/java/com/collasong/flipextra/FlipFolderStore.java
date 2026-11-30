@@ -196,7 +196,7 @@ public final class FlipFolderStore {
         }
         try {
             ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
-                    .edit().putString(key, json).apply();
+                    .edit().putString(key, json).commit();
         } catch (Throwable ignored) {
         }
     }
@@ -209,6 +209,13 @@ public final class FlipFolderStore {
             return sCachedDesktopJson;
         }
         if (ctx != null && isFlipModPkg(ctx.getPackageName())) {
+            // FlipMod 侧优先读同步 commit 的本地 flipextra_folders，避免 sRemotePrefs 未初始化时读到旧值
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE);
+                String v = sp.getString(key, null);
+                if (v != null) return v;
+            } catch (Throwable ignored) {
+            }
             try {
                 SharedPreferences remoteSp = ExtraPrefsUI.getRemotePrefs();
                 if (remoteSp != null) {
@@ -218,30 +225,24 @@ public final class FlipFolderStore {
             } catch (Throwable ignored) {
             }
             try {
-                SharedPreferences sp = ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE);
-                String v = sp.getString(key, null);
-                if (v != null) return v;
-            } catch (Throwable ignored) {
-            }
-            try {
                 SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
                 String v = sp.getString(key, null);
                 if (v != null) return v;
             } catch (Throwable ignored) {
             }
         }
-        String remote = XposedCompat.getString(key, null);
-        if (remote != null) {
-            return remote;
-        }
+        // FlipHome 侧优先读实时同步/本地调大小落盘的 flipextra_mirror，避免重启后被旧版 RemotePrefs 覆盖
         if (ctx != null) {
             try {
-                return ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
+                String mirror = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
                         .getString(key, null);
+                if (mirror != null) {
+                    return mirror;
+                }
             } catch (Throwable ignored) {
             }
         }
-        return null;
+        return XposedCompat.getString(key, null);
     }
 
     public static FolderItem loadWidgetFolder(Context ctx) {
