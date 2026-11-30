@@ -209,4 +209,38 @@ public final class WidgetGlassHook {
             XposedCompat.log(TAG + ": applyFrostedGlass failed: " + t);
         }
     }
+
+    /**
+     * 为自定义弹出框（2×2 小部件微缩框、桌面文件夹弹层、大文件夹卡片）施加与系统小部件完全一致的原生 HyperOS 实时毛玻璃。
+     */
+    public static boolean applyNativeGlassToCard(View card, boolean darkText, float cornerRadiusPx) {
+        if (card == null) {
+            return false;
+        }
+        try {
+            card.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadiusPx);
+                }
+            });
+            card.setClipToOutline(true);
+
+            if (sSetViewBlurMode != null && sSetBgBlendColors != null) {
+                card.setBackground(null);
+                sSetViewBlurMode.invoke(null, card, 1);
+                int pct = XposedCompat.getInt(ExtraPrefsUI.KEY_FLIPHOME_WIDGET_GLASS_ALPHA, 15);
+                int alphaPct = Math.max(18, Math.min(80, pct + 10));
+                int alpha = (alphaPct * 255) / 100;
+                int tint = darkText
+                        ? ((alpha << 24) | 0x00F6F8FC)
+                        : ((alpha << 24) | 0x00FFFFFF);
+                sSetBgBlendColors.invoke(null, card, createGlassBlendList(tint));
+                return true;
+            }
+        } catch (Throwable t) {
+            XposedCompat.log(TAG + ": applyNativeGlassToCard failed: " + t);
+        }
+        return false;
+    }
 }

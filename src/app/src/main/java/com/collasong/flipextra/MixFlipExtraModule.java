@@ -27,6 +27,8 @@ public final class MixFlipExtraModule extends XposedModule {
         } else if ("com.miui.fliphome".equals(pkg)) {
             WidgetGlassHook.install(cl);
             OuterFullscreenHook.installFlipHomeGestureHook(cl);
+            FlipCustomWidgetHook.install(cl);
+            FlipDesktopFolderHook.install(cl);
         } else if ("com.tencent.wetype".equals(pkg)) {
             WeTypeOuterHook.install(cl);
         } else if ("com.android.contacts".equals(pkg)) {

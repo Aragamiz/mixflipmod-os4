@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import android.content.res.Resources;
 import android.util.Log;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -34,6 +35,8 @@ public final class ExtraPrefsUI {
     public static final String KEY_OUTER_XIAOAI_STANDBY = "outer_xiaoai_standby";
     public static final String KEY_HYPER_VIEW_SCALE_FIX = "sysui_hyper_view_scale_rot180_fix";
     public static final String KEY_OUTER_SHELL_LETTERBOX_FIX = "sysui_outer_shell_letterbox_fix";
+    public static final String KEY_FLIPHOME_CUSTOM_WIDGETS = "fliphome_custom_widgets";
+    public static final String KEY_FLIPHOME_DESKTOP_FOLDERS = "fliphome_desktop_folders";
 
     private static final int ID_STATUS_LOCK_TITLE   = 0x7f990001;
     private static final int ID_STATUS_LOCK_SUMMARY = 0x7f990002;
@@ -65,6 +68,10 @@ public final class ExtraPrefsUI {
     private static final int ID_HYPER_VIEW_SCALE_SUM     = 0x7f99001c;
     private static final int ID_SHELL_LETTERBOX_TITLE    = 0x7f99001d;
     private static final int ID_SHELL_LETTERBOX_SUM      = 0x7f99001e;
+    private static final int ID_CUSTOM_WIDGETS_TITLE     = 0x7f99001f;
+    private static final int ID_CUSTOM_WIDGETS_SUM       = 0x7f990020;
+    private static final int ID_DESKTOP_FOLDERS_TITLE    = 0x7f990021;
+    private static final int ID_DESKTOP_FOLDERS_SUM      = 0x7f990022;
 
     private static final Map<Integer, String> STRINGS = new HashMap<>();
     private static final String[] DEFAULT_TRUE_KEYS = {
@@ -78,11 +85,24 @@ public final class ExtraPrefsUI {
             KEY_NETEASE_OUTER_TOP_FIX,
             KEY_OUTER_XIAOAI_STANDBY,
             KEY_HYPER_VIEW_SCALE_FIX,
-            KEY_OUTER_SHELL_LETTERBOX_FIX
+            KEY_OUTER_SHELL_LETTERBOX_FIX,
+            KEY_FLIPHOME_CUSTOM_WIDGETS,
+            KEY_FLIPHOME_DESKTOP_FOLDERS
     };
+
+    public static final String VIRTUAL_PKG_DESKTOP_FOLDER = "外屏桌面文件夹";
+    public static final String VIRTUAL_PKG_WIDGET_FOLDER  = "外屏小部件文件夹";
 
     private static volatile boolean sInjected = false;
     private static volatile boolean sDefaultsChecked = false;
+    private static volatile WeakReference<Activity> sMainActRef;
+    private static volatile SharedPreferences sRemotePrefs;
+    private static volatile Object sDesktopFolderVector;
+    private static volatile Object sWidgetFolderVector;
+
+    public static SharedPreferences getRemotePrefs() {
+        return sRemotePrefs;
+    }
 
     static {
         STRINGS.put(ID_STATUS_LOCK_TITLE, "外屏状态栏双击锁屏");
@@ -115,6 +135,10 @@ public final class ExtraPrefsUI {
         STRINGS.put(ID_HYPER_VIEW_SCALE_SUM, "修复摄像头朝上时小红书、B 站等「哪里点开哪里返回」动画错位偏移（无需额外勾选第三方应用）");
         STRINGS.put(ID_SHELL_LETTERBOX_TITLE, "外屏侧边补色防黑屏闪白");
         STRINGS.put(ID_SHELL_LETTERBOX_SUM, "阻止 WMShell 在外屏误叠加纯黑 ShellLetterbox 盖住原厂补色，修复激活输入法/弹窗时小部件闪白屏与侧边变黑");
+        STRINGS.put(ID_CUSTOM_WIDGETS_TITLE, "外屏自定义小部件（文件夹等）");
+        STRINGS.put(ID_CUSTOM_WIDGETS_SUM, "在外屏小部件设置中新增仿内屏大文件夹卡片（与系统音乐/日历小部件同款柔光玻璃质感）");
+        STRINGS.put(ID_DESKTOP_FOLDERS_TITLE, "外屏桌面文件夹（3 列布局）");
+        STRINGS.put(ID_DESKTOP_FOLDERS_SUM, "在外屏横向 3 图标桌面中支持文件夹折叠与仿内屏 3 列毛玻璃展开弹层");
         STRINGS.put(0x7f090067, "MixFlipMod 派生版：外屏布局、输入法与音乐适配\n由collasong修改定制os4相关内容");
     }
 
@@ -125,6 +149,7 @@ public final class ExtraPrefsUI {
         if (act == null) {
             return;
         }
+        sMainActRef = new WeakReference<>(act);
         try {
             wrapActivityResources(act);
         } catch (Throwable t) {
@@ -137,7 +162,193 @@ public final class ExtraPrefsUI {
         }
     }
 
+    /** 由 DexPatcher 注入到 c0.i(Object)：让两个虚拟一级菜单通过已安装应用检查 */
+    public static Boolean checkVirtualMenu(Object obj) {
+        if (obj == null) {
+            return null;
+        }
+        try {
+            if ("bb".equals(obj.getClass().getName())) {
+                Field f = obj.getClass().getDeclaredField("a");
+                f.setAccessible(true);
+                Object pkg = f.get(obj);
+                if (VIRTUAL_PKG_DESKTOP_FOLDER.equals(pkg) || VIRTUAL_PKG_WIDGET_FOLDER.equals(pkg)) {
+                    return Boolean.TRUE;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 由 DexPatcher 注入到 r7.a()：直接拦截虚拟一级菜单点击，不切换 FlipMod 内部路由，返回键永不误退 */
+    public static Object tryHandleVirtualMenuClick(Object r7Obj) {
+        if (r7Obj == null) {
+            return null;
+        }
+        try {
+            Field dField = r7Obj.getClass().getField("d");
+            if (dField.getInt(r7Obj) != 13) {
+                return null;
+            }
+            Field eField = r7Obj.getClass().getField("e");
+            Object qmObj = eField.get(r7Obj);
+            if (qmObj == null) {
+                return null;
+            }
+            Field bbField = qmObj.getClass().getField("a");
+            Object bbObj = bbField.get(qmObj);
+            if (bbObj == null) {
+                return null;
+            }
+            Field pkgField = bbObj.getClass().getDeclaredField("a");
+            pkgField.setAccessible(true);
+            Object pkg = pkgField.get(bbObj);
+            final boolean isDesktop = VIRTUAL_PKG_DESKTOP_FOLDER.equals(pkg);
+            final boolean isWidget = VIRTUAL_PKG_WIDGET_FOLDER.equals(pkg);
+            if (!isDesktop && !isWidget) {
+                return null;
+            }
+            Activity act = sMainActRef != null ? sMainActRef.get() : null;
+            if (act != null && !act.isFinishing()) {
+                act.runOnUiThread(() -> {
+                    if (isWidget) {
+                        FlipFolderManagerUI.openWidgetFolderPage(act);
+                    } else {
+                        FlipFolderManagerUI.openDesktopFoldersPage(act);
+                    }
+                });
+            }
+            Class<?> gs1Cls = r7Obj.getClass().getClassLoader().loadClass("gs1");
+            return gs1Cls.getField("a").get(null);
+        } catch (Throwable t) {
+            Log.w(TAG, "tryHandleVirtualMenuClick failed", t);
+            return null;
+        }
+    }
+
+    /** 由 DexPatcher 注入到 mc0.e()：为两个虚拟一级菜单绘制原生 Miuix 矢量图标与副标题 */
+    public static boolean tryRenderVirtualMenuRow(String str, Object n40Obj, Object u50Obj, int i2) {
+        final boolean isDesktop = VIRTUAL_PKG_DESKTOP_FOLDER.equals(str);
+        final boolean isWidget = VIRTUAL_PKG_WIDGET_FOLDER.equals(str);
+        if (!isDesktop && !isWidget) {
+            return false;
+        }
+        try {
+            ClassLoader cl = u50Obj.getClass().getClassLoader();
+            Object vectorIcon = isDesktop ? getOrCreateDesktopFolderVector(cl) : getOrCreateWidgetFolderVector(cl);
+            if (vectorIcon == null) {
+                return false;
+            }
+            String subtitle = isDesktop
+                    ? "自定义外屏 3 列桌面文件夹（1×1 ~ 3×3 全尺寸）"
+                    : "自定义外屏 5+4 柔光玻璃文件夹小部件";
+            Class<?> mc0Cls = cl.loadClass("mc0");
+            Class<?> w80Cls = cl.loadClass("w80");
+            Class<?> n40Cls = cl.loadClass("n40");
+            Class<?> u50Cls = cl.loadClass("u50");
+            java.lang.reflect.Method fMethod = mc0Cls.getMethod(
+                    "f", String.class, String.class, w80Cls, n40Cls, u50Cls, int.class);
+            fMethod.invoke(null, str, subtitle, vectorIcon, n40Obj, u50Obj, 0);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "tryRenderVirtualMenuRow failed", t);
+            return false;
+        }
+    }
+
+    private static Object getOrCreateDesktopFolderVector(ClassLoader cl) {
+        if (sDesktopFolderVector != null) return sDesktopFolderVector;
+        try {
+            // Material Filled Folder 24x24: M10,4 H4 C2.9,4 2,4.9 2,6 V18 C2,19.1 2.9,20 4,20 H20 C21.1,20 22,19.1 22,18 V8 C22,6.9 21.1,6 20,6 H12 L10,4 Z
+            Object ju1 = newJu1(cl);
+            callJu1(ju1, "r", 10f, 4f);
+            callJu1(ju1, "p", 4f, 4f);
+            callJu1(ju1, "p", 2f, 6f);
+            callJu1(ju1, "p", 2f, 18f);
+            callJu1(ju1, "p", 4f, 20f);
+            callJu1(ju1, "p", 20f, 20f);
+            callJu1(ju1, "p", 22f, 18f);
+            callJu1(ju1, "p", 22f, 8f);
+            callJu1(ju1, "p", 20f, 6f);
+            callJu1(ju1, "p", 12f, 6f);
+            callJu1(ju1, "h");
+            sDesktopFolderVector = buildVectorFromJu1(cl, "Filled.DesktopFolder", ju1);
+        } catch (Throwable t) {
+            Log.w(TAG, "build desktop folder vector failed", t);
+        }
+        return sDesktopFolderVector;
+    }
+
+    private static Object getOrCreateWidgetFolderVector(ClassLoader cl) {
+        if (sWidgetFolderVector != null) return sWidgetFolderVector;
+        try {
+            // 2x2 Rounded Grid Widget Icon 24x24
+            Object ju1 = newJu1(cl);
+            // top-left
+            addRectPath(ju1, 3f, 3f, 11f, 11f);
+            // top-right
+            addRectPath(ju1, 13f, 3f, 21f, 11f);
+            // bottom-left
+            addRectPath(ju1, 3f, 13f, 11f, 21f);
+            // bottom-right (2x2 mini dots)
+            addRectPath(ju1, 13f, 13f, 16.5f, 16.5f);
+            addRectPath(ju1, 17.5f, 13f, 21f, 16.5f);
+            addRectPath(ju1, 13f, 17.5f, 16.5f, 21f);
+            addRectPath(ju1, 17.5f, 17.5f, 21f, 21f);
+            sWidgetFolderVector = buildVectorFromJu1(cl, "Filled.WidgetFolder", ju1);
+        } catch (Throwable t) {
+            Log.w(TAG, "build widget folder vector failed", t);
+        }
+        return sWidgetFolderVector;
+    }
+
+    private static void addRectPath(Object ju1, float l, float t, float r, float b) throws Exception {
+        callJu1(ju1, "r", l, t);
+        callJu1(ju1, "p", r, t);
+        callJu1(ju1, "p", r, b);
+        callJu1(ju1, "p", l, b);
+        callJu1(ju1, "h");
+    }
+
+    private static Object newJu1(ClassLoader cl) throws Exception {
+        Class<?> ju1Cls = cl.loadClass("ju1");
+        Constructor<?> c = ju1Cls.getConstructor(int.class);
+        return c.newInstance(19);
+    }
+
+    private static void callJu1(Object ju1, String name, float... args) throws Exception {
+        if (args.length == 0) {
+            ju1.getClass().getMethod(name).invoke(ju1);
+        } else if (args.length == 2) {
+            ju1.getClass().getMethod(name, float.class, float.class).invoke(ju1, args[0], args[1]);
+        }
+    }
+
+    private static Object buildVectorFromJu1(ClassLoader cl, String name, Object ju1) throws Exception {
+        Class<?> v80Cls = cl.loadClass("v80");
+        Class<?> mg1Cls = cl.loadClass("mg1");
+        Class<?> hiCls = cl.loadClass("hi");
+        long colorVal = hiCls.getField("b").getLong(null);
+        Object mg1 = mg1Cls.getConstructor(long.class).newInstance(colorVal);
+        Constructor<?> v80Ctor = v80Cls.getConstructor(
+                String.class, float.class, float.class, float.class, float.class,
+                long.class, int.class, boolean.class, int.class);
+        Object v80 = v80Ctor.newInstance(name, 24f, 24f, 24f, 24f, 0L, 0, false, 96);
+        Object pathNodes = ju1.getClass().getField("e").get(ju1);
+        for (java.lang.reflect.Method m : v80Cls.getMethods()) {
+            if ("a".equals(m.getName()) && m.getParameterTypes().length == 14) {
+                m.invoke(v80, pathNodes, 0, "", mg1, 1.0f, null, 1.0f, 1.0f, 0, 2, 1.0f, 0.0f, 1.0f, 0.0f);
+                break;
+            }
+        }
+        return v80Cls.getMethod("d").invoke(v80);
+    }
+
     public static void ensureDefaults(SharedPreferences sp) {
+        if (sp != null) {
+            sRemotePrefs = sp;
+        }
         if (sDefaultsChecked || sp == null) {
             return;
         }
@@ -272,6 +483,12 @@ public final class ExtraPrefsUI {
         appendSwitch(fliphomeBb, bbPrefsField,
                 k21Ctor.newInstance(KEY_FLIPHOME_WIDGET_COLOR_FILL, ID_WIDGET_COLOR_FILL_TITLE,
                         Integer.valueOf(ID_WIDGET_COLOR_FILL_SUM), null, 24));
+        appendSwitch(fliphomeBb, bbPrefsField,
+                k21Ctor.newInstance(KEY_FLIPHOME_CUSTOM_WIDGETS, ID_CUSTOM_WIDGETS_TITLE,
+                        Integer.valueOf(ID_CUSTOM_WIDGETS_SUM), null, 24));
+        appendSwitch(fliphomeBb, bbPrefsField,
+                k21Ctor.newInstance(KEY_FLIPHOME_DESKTOP_FOLDERS, ID_DESKTOP_FOLDERS_TITLE,
+                        Integer.valueOf(ID_DESKTOP_FOLDERS_SUM), null, 24));
 
         // 3.5. com.netease.cloudmusic 分组追加：网易云倒置顶部留白修正
         Object neteaseBb = cbCls.getDeclaredField("h").get(null);
@@ -337,6 +554,34 @@ public final class ExtraPrefsUI {
             }
         } catch (Throwable ignored) {
         }
+        // 4.5. 新增两个与外屏桌面/网易云同级的一级菜单：外屏桌面文件夹 & 外屏小部件文件夹
+        Object desktopFolderBb = allocateInstance(bbCls);
+        bbPkgField.set(desktopFolderBb, VIRTUAL_PKG_DESKTOP_FOLDER);
+        bbPrefsField.set(desktopFolderBb, new ArrayList<>());
+
+        Object widgetFolderBb = allocateInstance(bbCls);
+        bbPkgField.set(widgetFolderBb, VIRTUAL_PKG_WIDGET_FOLDER);
+        bbPrefsField.set(widgetFolderBb, new ArrayList<>());
+
+        // 插入到 com.miui.fliphome 后面，位置顺手且与外屏桌面同级
+        int fliphomeIdx = -1;
+        for (int idx = 0; idx < iList.size(); idx++) {
+            Object item = iList.get(idx);
+            if (qmBbField != null && qmCls.isInstance(item) && qmBbField.get(item) == fliphomeBb) {
+                fliphomeIdx = idx;
+                break;
+            }
+        }
+        Object desktopQm = qmCtor.newInstance(desktopFolderBb);
+        Object widgetQm = qmCtor.newInstance(widgetFolderBb);
+        if (fliphomeIdx >= 0) {
+            iList.add(fliphomeIdx + 1, desktopQm);
+            iList.add(fliphomeIdx + 2, widgetQm);
+        } else {
+            iList.add(desktopQm);
+            iList.add(widgetQm);
+        }
+
         iList.add(qmCtor.newInstance(contactsBb));
         cbIField.set(null, iList);
 
@@ -345,6 +590,8 @@ public final class ExtraPrefsUI {
         List<Object> jList = (List<Object>) cbJField.get(null);
         jList.remove(paBb);
         jList.removeAll(removedGalleryBbs);
+        jList.add(desktopFolderBb);
+        jList.add(widgetFolderBb);
         jList.add(contactsBb);
 
         sInjected = true;

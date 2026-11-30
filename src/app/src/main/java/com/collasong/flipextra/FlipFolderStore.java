@@ -1,0 +1,667 @@
+package com.collasong.flipextra;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.text.TextUtils;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 外屏文件夹共享数据模型与持久化：
+ * - 统一读写 SharedPreferences("mixflipmod")（FlipMod App 写入，FlipHome 通过广播 + XposedCompat 实时同步）
+ * - 小部件文件夹：固定上限 9 个（5 直达 + 右下角 2×2 微缩 4 个）
+ * - 桌面文件夹：支持 1..3 列 × 1..3 行全部尺寸档位 + 拖动换位锚点持久化
+ */
+public final class FlipFolderStore {
+
+    private static final String TAG = "FlipExtra/FolderStore";
+
+    public static final String PREF_NAME = "mixflipmod";
+    public static final String PREF_KEY_WIDGET_FOLDER = "flipextra_widget_folder_v1";
+    public static final String PREF_KEY_DESKTOP_FOLDERS = "flipextra_desktop_folders_v1";
+
+    public static final String ACTION_FOLDERS_CHANGED = "com.collasong.flipextra.ACTION_FOLDERS_CHANGED";
+    public static final String ACTION_OUTER_DESKTOP_PKGS = "com.collasong.flipextra.ACTION_OUTER_DESKTOP_PKGS";
+    public static final String ACTION_REQUEST_OUTER_PKGS = "com.collasong.flipextra.ACTION_REQUEST_OUTER_PKGS";
+    public static final String EXTRA_WIDGET_JSON = "widget_json";
+    public static final String EXTRA_DESKTOP_JSON = "desktop_json";
+    public static final String EXTRA_OUTER_PKGS = "outer_pkgs";
+
+    public static final String WIDGET_TYPE_FOLDER = "flipextra_folder";
+    public static final String DESKTOP_FOLDER_PKG_PREFIX = "com.collasong.flipextra.folder.";
+
+    public static final int MAX_WIDGET_APPS = 9; // 固定 5 直达 + 4 微缩
+
+    private static volatile Set<String> sCachedOuterDesktopPkgs = new LinkedHashSet<>();
+
+    private static final List<String> DEFAULT_WIDGET_CANDIDATES = Arrays.asList(
+            "com.tencent.mm",
+            "com.eg.android.AlipayGphone",
+            "com.netease.cloudmusic",
+            "com.autonavi.minimap",
+            "tv.danmaku.bili",
+            "com.xingin.xhs",
+            "com.tencent.mobileqq",
+            "com.ss.android.ugc.aweme",
+            "com.sankuai.meituan"
+    );
+
+    private static volatile String sCachedWidgetJson;
+    private static volatile String sCachedDesktopJson;
+
+    private FlipFolderStore() {
+    }
+
+    public static final class FolderItem {
+        public String id;
+        public String name;
+        public int colSpan = 1;     // 1..3
+        public int rowSpan = 1;     // 1..3
+        public int anchorIndex = -1; // 桌面期望排序位（-1 表示跟随首应用原位）
+        public boolean smartSort = true; // 仿内屏官方智能排序（常用/最近使用自动前移）
+        public final List<String> packages = new ArrayList<>();
+
+        public FolderItem(String id, String name, List<String> pkgs) {
+            this.id = id;
+            this.name = name;
+            if (pkgs != null) {
+                this.packages.addAll(pkgs);
+            }
+        }
+
+        public FolderItem(String id, String name, int colSpan, int rowSpan, int anchorIndex, List<String> pkgs) {
+            this(id, name, pkgs);
+            this.colSpan = clampSpan(colSpan);
+            this.rowSpan = clampSpan(rowSpan);
+            this.anchorIndex = anchorIndex;
+        }
+
+        public String sizeLabel() {
+            return colSpan + "×" + rowSpan;
+        }
+
+        public boolean isLarge() {
+            return colSpan > 1 || rowSpan > 1;
+        }
+
+        /** 大文件夹直达图标数量（留最后一格给右下角微缩） */
+        public int directSlotCount() {
+            int total = colSpan * rowSpan;
+            if (total <= 1) return 0;
+            return Math.max(1, total - 1);
+        }
+
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("id", id);
+                obj.put("name", name);
+                obj.put("colSpan", clampSpan(colSpan));
+                obj.put("rowSpan", clampSpan(rowSpan));
+                obj.put("anchorIndex", anchorIndex);
+                obj.put("smartSort", smartSort);
+                JSONArray arr = new JSONArray();
+                for (String p : packages) {
+                    if (!TextUtils.isEmpty(p)) {
+                        arr.put(p);
+                    }
+                }
+                obj.put("packages", arr);
+            } catch (Throwable ignored) {
+            }
+            return obj;
+        }
+
+        public static FolderItem fromJson(JSONObject obj) {
+            if (obj == null) {
+                return null;
+            }
+            String id = obj.optString("id", "");
+            String name = obj.optString("name", "文件夹");
+            int colSpan = clampSpan(obj.optInt("colSpan", 1));
+            int rowSpan = clampSpan(obj.optInt("rowSpan", 1));
+            int anchorIndex = obj.optInt("anchorIndex", -1);
+            boolean smartSort = obj.optBoolean("smartSort", true);
+            List<String> pkgs = new ArrayList<>();
+            JSONArray arr = obj.optJSONArray("packages");
+            if (arr != null) {
+                Set<String> seen = new LinkedHashSet<>();
+                for (int i = 0; i < arr.length(); i++) {
+                    String p = arr.optString(i, "");
+                    if (!TextUtils.isEmpty(p) && seen.add(p)) {
+                        pkgs.add(p);
+                    }
+                }
+            }
+            if (TextUtils.isEmpty(id)) {
+                id = "f_" + System.currentTimeMillis();
+            }
+            FolderItem item = new FolderItem(id, name, colSpan, rowSpan, anchorIndex, pkgs);
+            item.smartSort = smartSort;
+            return item;
+        }
+    }
+
+    public static int clampSpan(int s) {
+        if (s < 1) return 1;
+        if (s > 3) return 3;
+        return s;
+    }
+
+    public static void updateCacheFromBroadcast(Context ctx, Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String wJson = intent.getStringExtra(EXTRA_WIDGET_JSON);
+        String dJson = intent.getStringExtra(EXTRA_DESKTOP_JSON);
+        if (wJson != null) {
+            sCachedWidgetJson = wJson;
+            saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, wJson);
+        }
+        if (dJson != null) {
+            sCachedDesktopJson = dJson;
+            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, dJson);
+        }
+    }
+
+    public static boolean isFlipModPkg(String pkg) {
+        return "cn.zeldati.mixflipmod".equals(pkg)
+                || "io.github.aragamiz.mixflipmod_os4".equals(pkg);
+    }
+
+    private static void saveLocalMirror(Context ctx, String key, String json) {
+        if (ctx == null) {
+            return;
+        }
+        try {
+            ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
+                    .edit().putString(key, json).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readJson(Context ctx, String key) {
+        if (PREF_KEY_WIDGET_FOLDER.equals(key) && sCachedWidgetJson != null) {
+            return sCachedWidgetJson;
+        }
+        if (PREF_KEY_DESKTOP_FOLDERS.equals(key) && sCachedDesktopJson != null) {
+            return sCachedDesktopJson;
+        }
+        if (ctx != null && isFlipModPkg(ctx.getPackageName())) {
+            try {
+                SharedPreferences remoteSp = ExtraPrefsUI.getRemotePrefs();
+                if (remoteSp != null) {
+                    String v = remoteSp.getString(key, null);
+                    if (v != null) return v;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE);
+                String v = sp.getString(key, null);
+                if (v != null) return v;
+            } catch (Throwable ignored) {
+            }
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+                String v = sp.getString(key, null);
+                if (v != null) return v;
+            } catch (Throwable ignored) {
+            }
+        }
+        String remote = XposedCompat.getString(key, null);
+        if (remote != null) {
+            return remote;
+        }
+        if (ctx != null) {
+            try {
+                return ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
+                        .getString(key, null);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+
+    public static FolderItem loadWidgetFolder(Context ctx) {
+        String raw = readJson(ctx, PREF_KEY_WIDGET_FOLDER);
+        if (!TextUtils.isEmpty(raw)) {
+            try {
+                FolderItem item = FolderItem.fromJson(new JSONObject(raw));
+                if (item != null && !item.packages.isEmpty()) {
+                    trimToMax(item.packages, MAX_WIDGET_APPS);
+                    return item;
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "parse widget folder failed", t);
+            }
+        }
+        List<String> defaults = pickDefaultInstalledApps(ctx, MAX_WIDGET_APPS);
+        return new FolderItem("widget_default", "常用应用", 2, 3, -1, defaults);
+    }
+
+    public static void saveWidgetFolder(Context ctx, FolderItem item) {
+        if (ctx == null || item == null) {
+            return;
+        }
+        trimToMax(item.packages, MAX_WIDGET_APPS);
+        String json = item.toJson().toString();
+        sCachedWidgetJson = json;
+        if (isFlipModPkg(ctx.getPackageName())) {
+            writeFlipModPref(ctx, PREF_KEY_WIDGET_FOLDER, json);
+            broadcastChange(ctx, json, null);
+        } else {
+            saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, json);
+        }
+    }
+
+    public static List<FolderItem> loadDesktopFolders(Context ctx) {
+        List<FolderItem> out = new ArrayList<>();
+        String raw = readJson(ctx, PREF_KEY_DESKTOP_FOLDERS);
+        if (!TextUtils.isEmpty(raw)) {
+            try {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    FolderItem f = FolderItem.fromJson(arr.optJSONObject(i));
+                    if (f != null && !f.packages.isEmpty()) {
+                        out.add(f);
+                    }
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "parse desktop folders failed", t);
+            }
+        }
+        return out;
+    }
+
+    public static void saveDesktopFolders(Context ctx, List<FolderItem> folders) {
+        if (ctx == null) {
+            return;
+        }
+        JSONArray arr = new JSONArray();
+        if (folders != null) {
+            for (FolderItem f : folders) {
+                if (f != null && !f.packages.isEmpty()) {
+                    arr.put(f.toJson());
+                }
+            }
+        }
+        String json = arr.toString();
+        sCachedDesktopJson = json;
+        if (isFlipModPkg(ctx.getPackageName())) {
+            writeFlipModPref(ctx, PREF_KEY_DESKTOP_FOLDERS, json);
+            broadcastChange(ctx, null, json);
+        } else {
+            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, json);
+        }
+    }
+
+    private static void writeFlipModPref(Context ctx, String key, String json) {
+        try {
+            SharedPreferences remoteSp = ExtraPrefsUI.getRemotePrefs();
+            if (remoteSp != null) {
+                remoteSp.edit().putString(key, json).apply();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "write remoteSp failed", t);
+        }
+        try {
+            ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE)
+                    .edit().putString(key, json).commit();
+        } catch (Throwable t) {
+            Log.w(TAG, "write local flipextra_folders failed", t);
+        }
+    }
+
+    public static void updateDesktopFolderInPlace(Context ctx, FolderItem updated) {
+        if (ctx == null || updated == null) {
+            return;
+        }
+        List<FolderItem> all = loadDesktopFolders(ctx);
+        for (int i = 0; i < all.size(); i++) {
+            if (updated.id.equals(all.get(i).id)) {
+                all.set(i, updated);
+                saveDesktopFolders(ctx, all);
+                return;
+            }
+        }
+    }
+
+    public static void broadcastChange(Context ctx, String widgetJson, String desktopJson) {
+        try {
+            Intent intent = new Intent(ACTION_FOLDERS_CHANGED);
+            intent.setPackage("com.miui.fliphome");
+            if (widgetJson != null) {
+                intent.putExtra(EXTRA_WIDGET_JSON, widgetJson);
+            }
+            if (desktopJson != null) {
+                intent.putExtra(EXTRA_DESKTOP_JSON, desktopJson);
+            }
+            ctx.sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "broadcastChange failed", t);
+        }
+    }
+
+    public static boolean isVirtualFolderPkg(String pkg) {
+        return pkg != null && pkg.startsWith(DESKTOP_FOLDER_PKG_PREFIX);
+    }
+
+    public static String folderIdFromPkg(String pkg) {
+        if (!isVirtualFolderPkg(pkg)) {
+            return null;
+        }
+        return pkg.substring(DESKTOP_FOLDER_PKG_PREFIX.length());
+    }
+
+    public static String pkgFromFolderId(String id) {
+        return DESKTOP_FOLDER_PKG_PREFIX + id;
+    }
+
+    private static void trimToMax(List<String> list, int max) {
+        while (list.size() > max) {
+            list.remove(list.size() - 1);
+        }
+    }
+
+    private static List<String> pickDefaultInstalledApps(Context ctx, int maxCount) {
+        List<String> result = new ArrayList<>();
+        if (ctx == null) {
+            return result;
+        }
+        PackageManager pm = ctx.getPackageManager();
+        for (String pkg : DEFAULT_WIDGET_CANDIDATES) {
+            if (result.size() >= maxCount) {
+                break;
+            }
+            try {
+                if (pm.getLaunchIntentForPackage(pkg) != null) {
+                    result.add(pkg);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (result.size() < 4) {
+            try {
+                Intent query = new Intent(Intent.ACTION_MAIN);
+                query.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<android.content.pm.ResolveInfo> infos = pm.queryIntentActivities(query, 0);
+                for (android.content.pm.ResolveInfo ri : infos) {
+                    if (result.size() >= maxCount) {
+                        break;
+                    }
+                    String pkg = ri.activityInfo != null ? ri.activityInfo.packageName : null;
+                    if (pkg != null && !result.contains(pkg) && !"com.miui.fliphome".equals(pkg)) {
+                        result.add(pkg);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return result;
+    }
+
+    public static Drawable loadAppIcon(Context ctx, String pkg) {
+        if (ctx == null || TextUtils.isEmpty(pkg)) {
+            return null;
+        }
+        try {
+            return ctx.getPackageManager().getApplicationIcon(pkg);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static String loadAppLabel(Context ctx, String pkg) {
+        if (ctx == null || TextUtils.isEmpty(pkg)) {
+            return pkg != null ? pkg : "";
+        }
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
+            CharSequence cs = pm.getApplicationLabel(ai);
+            if (!TextUtils.isEmpty(cs)) {
+                return cs.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return pkg;
+    }
+
+    public static boolean launchApp(Context ctx, String pkg) {
+        if (ctx == null || TextUtils.isEmpty(pkg)) {
+            return false;
+        }
+        try {
+            Intent intent = ctx.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (intent == null) {
+                return false;
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "launchApp failed: " + pkg, t);
+            return false;
+        }
+    }
+
+    /**
+     * 仿 HyperOS 内屏官方大文件夹智能排序：
+     * 记录启动频次与最近使用时间，按「使用频次降序 → 最近使用时间降序 → 原顺序」自动把高频/常用 App 提到前排直达位。
+     */
+    public static boolean recordSmartLaunch(Context ctx, FolderItem folder, boolean isWidget, String pkg) {
+        if (ctx == null || folder == null || TextUtils.isEmpty(pkg) || !folder.smartSort) {
+            return false;
+        }
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("flipextra_smart_usage", Context.MODE_PRIVATE);
+            String countKey = "cnt_" + folder.id + "_" + pkg;
+            String tsKey = "ts_" + folder.id + "_" + pkg;
+            int cnt = sp.getInt(countKey, 0) + 1;
+            long now = System.currentTimeMillis();
+            sp.edit().putInt(countKey, cnt).putLong(tsKey, now).apply();
+
+            List<String> origOrder = new ArrayList<>(folder.packages);
+            folder.packages.sort((a, b) -> {
+                int ca = sp.getInt("cnt_" + folder.id + "_" + a, 0);
+                int cb = sp.getInt("cnt_" + folder.id + "_" + b, 0);
+                if (ca != cb) return Integer.compare(cb, ca);
+                long ta = sp.getLong("ts_" + folder.id + "_" + a, 0L);
+                long tb = sp.getLong("ts_" + folder.id + "_" + b, 0L);
+                if (ta != tb) return Long.compare(tb, ta);
+                return Integer.compare(origOrder.indexOf(a), origOrder.indexOf(b));
+            });
+
+            boolean changed = !origOrder.equals(folder.packages);
+            if (changed) {
+                if (isWidget) {
+                    saveWidgetFolder(ctx, folder);
+                } else {
+                    updateDesktopFolderInPlace(ctx, folder);
+                }
+            }
+            return changed;
+        } catch (Throwable t) {
+            Log.w(TAG, "recordSmartLaunch failed", t);
+            return false;
+        }
+    }
+
+    /** 由 FlipHome 上报当前外屏桌面已存在的独立单图标包名列表给 FlipMod */
+    public static void reportOuterDesktopPackages(Context ctx, Set<String> pkgs) {
+        if (ctx == null || pkgs == null) return;
+        sCachedOuterDesktopPkgs = new LinkedHashSet<>(pkgs);
+        ArrayList<String> list = new ArrayList<>(pkgs);
+        for (String targetPkg : new String[]{"io.github.aragamiz.mixflipmod_os4", "cn.zeldati.mixflipmod"}) {
+            try {
+                Intent intent = new Intent(ACTION_OUTER_DESKTOP_PKGS);
+                intent.setPackage(targetPkg);
+                intent.putStringArrayListExtra(EXTRA_OUTER_PKGS, list);
+                ctx.sendBroadcast(intent);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void saveOuterDesktopPackagesInFlipMod(Context ctx, List<String> pkgs) {
+        if (ctx == null || pkgs == null) return;
+        sCachedOuterDesktopPkgs = new LinkedHashSet<>(pkgs);
+        try {
+            ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE)
+                    .edit().putStringSet("outer_desktop_pkgs", new LinkedHashSet<>(pkgs)).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static Set<String> loadOuterDesktopPackages(Context ctx) {
+        if (!sCachedOuterDesktopPkgs.isEmpty()) {
+            return new LinkedHashSet<>(sCachedOuterDesktopPkgs);
+        }
+        Set<String> out = new LinkedHashSet<>();
+        if (ctx != null) {
+            try {
+                Set<String> saved = ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE)
+                        .getStringSet("outer_desktop_pkgs", null);
+                if (saved != null) out.addAll(saved);
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    public static void requestOuterDesktopPackagesFromFlipHome(Context ctx) {
+        if (ctx == null) return;
+        try {
+            Intent i = new Intent(ACTION_REQUEST_OUTER_PKGS);
+            i.setPackage("com.miui.fliphome");
+            ctx.sendBroadcast(i);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 渲染仿 HyperOS 1×1 桌面文件夹图标（浅/深壁纸自适应半透明玻璃底板 + 居中微缩图标）
+     * @param isLightText true 表示当前桌面文字为白色（深色壁纸），false 表示深色文字（浅色壁纸）
+     */
+    public static Drawable renderDesktopFolderIcon(Context ctx, FolderItem folder, int sizePx, boolean isLightText) {
+        Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // 与 HyperOS 桌面文件夹观感一致：明亮半透明柔光毛玻璃
+        bgPaint.setColor(isLightText ? 0x52FFFFFF : 0x68E8ECF4);
+        float radius = sizePx * 0.24f;
+        RectF bgRect = new RectF(1f, 1f, sizePx - 1f, sizePx - 1f);
+        c.drawRoundRect(bgRect, radius, radius, bgPaint);
+
+        Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeWidth(Math.max(1.5f, sizePx * 0.015f));
+        strokePaint.setColor(isLightText ? 0x55FFFFFF : 0x44000000);
+        c.drawRoundRect(bgRect, radius, radius, strokePaint);
+
+        int count = folder != null ? folder.packages.size() : 0;
+        int cols = count <= 4 ? 2 : 3;
+        float pad = sizePx * (cols == 2 ? 0.14f : 0.12f);
+        float gap = sizePx * (cols == 2 ? 0.08f : 0.055f);
+        float cell = (sizePx - pad * 2f - gap * (cols - 1)) / cols;
+        int maxIcons = cols * cols;
+
+        for (int i = 0; i < Math.min(maxIcons, count); i++) {
+            Drawable d = loadAppIcon(ctx, folder.packages.get(i));
+            if (d == null) {
+                continue;
+            }
+            int col = i % cols;
+            int row = i / cols;
+            float left = pad + col * (cell + gap);
+            float top = pad + row * (cell + gap);
+            drawRoundedDrawable(c, d, left, top, cell, cell * 0.24f);
+        }
+        return new BitmapDrawable(ctx.getResources(), bmp);
+    }
+
+    /** 渲染小部件选择器用的 2×3 预览图 PNG（固定 5+4 布局） */
+    public static String ensureWidgetPreviewPng(Context ctx) {
+        if (ctx == null) {
+            return "";
+        }
+        File out = new File(ctx.getCacheDir(), "flipextra_folder_preview.png");
+        try {
+            int w = 260;
+            int h = 380;
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(0xD8FFFFFF);
+            c.drawRoundRect(new RectF(0, 0, w, h), 44f, 44f, p);
+
+            FolderItem folder = loadWidgetFolder(ctx);
+            int pad = 24;
+            int gap = 18;
+            int cell = (w - pad * 2 - gap) / 2;
+            int topStart = (h - (cell * 3 + gap * 2)) / 2;
+
+            for (int i = 0; i < 5 && i < folder.packages.size(); i++) {
+                Drawable d = loadAppIcon(ctx, folder.packages.get(i));
+                if (d == null) continue;
+                int col = i % 2;
+                int row = i / 2;
+                drawRoundedDrawable(c, d, pad + col * (cell + gap), topStart + row * (cell + gap), cell, cell * 0.24f);
+            }
+            // 右下角 2×2 微缩格
+            float ml = pad + (cell + gap);
+            float mt = topStart + 2 * (cell + gap);
+            p.setColor(0x1F000000);
+            c.drawRoundRect(new RectF(ml, mt, ml + cell, mt + cell), cell * 0.24f, cell * 0.24f, p);
+            float mPad = cell * 0.12f;
+            float mGap = cell * 0.08f;
+            float mCell = (cell - mPad * 2f - mGap) / 2f;
+            for (int i = 0; i < 4 && (5 + i) < folder.packages.size(); i++) {
+                Drawable d = loadAppIcon(ctx, folder.packages.get(5 + i));
+                if (d == null) continue;
+                drawRoundedDrawable(c, d, ml + mPad + (i % 2) * (mCell + mGap),
+                        mt + mPad + (i / 2) * (mCell + mGap), mCell, mCell * 0.24f);
+            }
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                bmp.compress(Bitmap.CompressFormat.PNG, 90, fos);
+            }
+            bmp.recycle();
+            return out.getAbsolutePath();
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureWidgetPreviewPng failed", t);
+            return "";
+        }
+    }
+
+    public static void drawRoundedDrawable(Canvas c, Drawable d, float left, float top, float size, float radius) {
+        c.save();
+        Path path = new Path();
+        path.addRoundRect(new RectF(left, top, left + size, top + size), radius, radius, Path.Direction.CW);
+        c.clipPath(path);
+        d.setBounds(Math.round(left), Math.round(top), Math.round(left + size), Math.round(top + size));
+        d.draw(c);
+        c.restore();
+    }
+}

@@ -1,8 +1,12 @@
 import com.android.tools.smali.dexlib2.DexFileFactory;
 import com.android.tools.smali.dexlib2.Opcode;
 import com.android.tools.smali.dexlib2.Opcodes;
+import com.android.tools.smali.dexlib2.builder.Label;
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation;
+import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction10x;
+import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction11x;
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21c;
+import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction21t;
 import com.android.tools.smali.dexlib2.builder.instruction.BuilderInstruction3rc;
 import com.android.tools.smali.dexlib2.iface.ClassDef;
 import com.android.tools.smali.dexlib2.iface.DexFile;
@@ -59,7 +63,7 @@ public final class DexPatcher {
                     if ("1.0.8-flip2".equals(val)) {
                         newFields.add(new ImmutableField(
                                 f.getDefiningClass(), f.getName(), f.getType(), f.getAccessFlags(),
-                                new ImmutableStringEncodedValue("1.0.13-flip2(re)"),
+                                new ImmutableStringEncodedValue("1.5.0"),
                                 f.getAnnotations(), f.getHiddenApiRestrictions()));
                         classModified = true;
                         replacedVer++;
@@ -110,6 +114,71 @@ public final class DexPatcher {
                             m.getDefiningClass(), m.getName(), m.getParameters(),
                             m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
                             m.getHiddenApiRestrictions(), mut));
+                } else if (impl != null && "Lr7;".equals(type) && "a".equals(m.getName())
+                        && m.getParameterTypes().isEmpty()) {
+                    int p0 = impl.getRegisterCount() - 1; // this
+                    MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                    Label normalLabel = mut.newLabelForIndex(0);
+                    ImmutableMethodReference ref = new ImmutableMethodReference(
+                            "Lcom/collasong/flipextra/ExtraPrefsUI;",
+                            "tryHandleVirtualMenuClick",
+                            Collections.singletonList("Ljava/lang/Object;"),
+                            "Ljava/lang/Object;"
+                    );
+                    mut.addInstruction(0, new BuilderInstruction3rc(
+                            Opcode.INVOKE_STATIC_RANGE, p0, 1, ref));
+                    mut.addInstruction(1, new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+                    mut.addInstruction(2, new BuilderInstruction21t(Opcode.IF_EQZ, 0, normalLabel));
+                    mut.addInstruction(3, new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+                    classModified = true;
+                    newMethods.add(new ImmutableMethod(
+                            m.getDefiningClass(), m.getName(), m.getParameters(),
+                            m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
+                            m.getHiddenApiRestrictions(), mut));
+                } else if (impl != null && "Lmc0;".equals(type) && "e".equals(m.getName())
+                        && m.getParameterTypes().size() == 4
+                        && "Ljava/lang/String;".equals(m.getParameterTypes().get(0).toString())) {
+                    int p0 = impl.getRegisterCount() - 4; // str, n40, u50, int
+                    MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                    Label normalLabel = mut.newLabelForIndex(0);
+                    ImmutableMethodReference ref = new ImmutableMethodReference(
+                            "Lcom/collasong/flipextra/ExtraPrefsUI;",
+                            "tryRenderVirtualMenuRow",
+                            java.util.Arrays.asList("Ljava/lang/String;", "Ljava/lang/Object;", "Ljava/lang/Object;", "I"),
+                            "Z"
+                    );
+                    mut.addInstruction(0, new BuilderInstruction3rc(
+                            Opcode.INVOKE_STATIC_RANGE, p0, 4, ref));
+                    mut.addInstruction(1, new BuilderInstruction11x(Opcode.MOVE_RESULT, 0));
+                    mut.addInstruction(2, new BuilderInstruction21t(Opcode.IF_EQZ, 0, normalLabel));
+                    mut.addInstruction(3, new BuilderInstruction10x(Opcode.RETURN_VOID));
+                    classModified = true;
+                    newMethods.add(new ImmutableMethod(
+                            m.getDefiningClass(), m.getName(), m.getParameters(),
+                            m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
+                            m.getHiddenApiRestrictions(), mut));
+                } else if (impl != null && "Lc0;".equals(type) && "i".equals(m.getName())
+                        && m.getParameterTypes().size() == 1
+                        && "Ljava/lang/Object;".equals(m.getParameterTypes().get(0).toString())) {
+                    int p1 = impl.getRegisterCount() - 1; // this, obj
+                    MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                    Label normalLabel = mut.newLabelForIndex(0);
+                    ImmutableMethodReference ref = new ImmutableMethodReference(
+                            "Lcom/collasong/flipextra/ExtraPrefsUI;",
+                            "checkVirtualMenu",
+                            Collections.singletonList("Ljava/lang/Object;"),
+                            "Ljava/lang/Boolean;"
+                    );
+                    mut.addInstruction(0, new BuilderInstruction3rc(
+                            Opcode.INVOKE_STATIC_RANGE, p1, 1, ref));
+                    mut.addInstruction(1, new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, 0));
+                    mut.addInstruction(2, new BuilderInstruction21t(Opcode.IF_EQZ, 0, normalLabel));
+                    mut.addInstruction(3, new BuilderInstruction11x(Opcode.RETURN_OBJECT, 0));
+                    classModified = true;
+                    newMethods.add(new ImmutableMethod(
+                            m.getDefiningClass(), m.getName(), m.getParameters(),
+                            m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
+                            m.getHiddenApiRestrictions(), mut));
                 } else if (impl != null) {
                     boolean methodMod = false;
                     MutableMethodImplementation mut = null;
@@ -124,7 +193,7 @@ public final class DexPatcher {
                                 }
                                 int reg = ((com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction) inst).getRegisterA();
                                 mut.replaceInstruction(idx, new BuilderInstruction21c(
-                                        Opcode.CONST_STRING, reg, new ImmutableStringReference("1.0.13-flip2(re)")));
+                                        Opcode.CONST_STRING, reg, new ImmutableStringReference("1.5.0")));
                                 methodMod = true;
                                 replacedVer++;
                             }

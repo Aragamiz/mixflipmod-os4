@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.util.Log;
 
 import java.lang.reflect.Executable;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 
@@ -85,6 +86,21 @@ public final class XposedCompat {
         return defVal;
     }
 
+    public static String getString(String key, String defVal) {
+        XposedModule m = sModule;
+        if (m == null) {
+            return defVal;
+        }
+        try {
+            SharedPreferences sp = m.getRemotePreferences("mixflipmod");
+            if (sp != null) {
+                return sp.getString(key, defVal);
+            }
+        } catch (Throwable ignored) {
+        }
+        return defVal;
+    }
+
     public static void log(String msg) {
         XposedModule m = sModule;
         if (m != null) {
@@ -131,5 +147,50 @@ public final class XposedCompat {
                 hook(m, cb);
             }
         }
+    }
+
+    public static Object getField(Object target, String name) {
+        if (target == null) return null;
+        Class<?> c = target.getClass();
+        while (c != null && c != Object.class) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (NoSuchFieldException ignored) {
+                c = c.getSuperclass();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    public static boolean getBoolField(Object target, String name, boolean defVal) {
+        Object v = getField(target, name);
+        return v instanceof Boolean ? (Boolean) v : defVal;
+    }
+
+    public static int getIntField(Object target, String name, int defVal) {
+        Object v = getField(target, name);
+        return v instanceof Integer ? (Integer) v : defVal;
+    }
+
+    public static Object callMethod(Object target, String name, Object... args) {
+        if (target == null) return null;
+        Class<?> c = target.getClass();
+        while (c != null && c != Object.class) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (m.getName().equals(name) && m.getParameterTypes().length == args.length) {
+                    try {
+                        m.setAccessible(true);
+                        return m.invoke(target, args);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            c = c.getSuperclass();
+        }
+        return null;
     }
 }
