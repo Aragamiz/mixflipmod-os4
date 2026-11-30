@@ -368,13 +368,16 @@ public final class FlipDesktopFolderHook {
         int pad = dp(ctx, 10);
         box.setPadding(pad, pad, pad, pad);
 
-        if (!WidgetGlassHook.applyNativeGlassToCard(box, !sIsWhiteMode, dp(ctx, 22))) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(ctx, 22));
-            bg.setColor(sIsWhiteMode ? 0x52FFFFFF : 0x70E8ECF4);
-            bg.setStroke(dp(ctx, 1), sIsWhiteMode ? 0x55FFFFFF : 0x33000000);
-            box.setBackground(bg);
-        }
+        // 滚动列表内的大文件夹不启用 SurfaceFlinger 硬件模糊（彻底零闪屏），
+        // 色调严格对齐展开弹层与右侧柔光玻璃小部件的温润烟熏磨砂质感
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                sIsWhiteMode
+                        ? new int[]{0x7A383A42, 0x6A2E3038}
+                        : new int[]{0xA4F4F6FA, 0x8EE8ECF4});
+        bg.setCornerRadius(dp(ctx, 24));
+        bg.setStroke(dp(ctx, 1), sIsWhiteMode ? 0x52FFFFFF : 0x30000000);
+        box.setBackground(bg);
 
         int directCount = folder.directSlotCount();
         int totalSlots = folder.colSpan * folder.rowSpan;

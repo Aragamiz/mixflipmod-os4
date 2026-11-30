@@ -569,8 +569,8 @@ public final class FlipFolderStore {
         Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // 与 HyperOS 桌面文件夹观感一致：明亮半透明柔光毛玻璃
-        bgPaint.setColor(isLightText ? 0x52FFFFFF : 0x68E8ECF4);
+        // 与展开弹层及大文件夹保持一致的温润烟熏磨砂玻璃色调
+        bgPaint.setColor(isLightText ? 0x7834363E : 0x9AF0F3F8);
         float radius = sizePx * 0.24f;
         RectF bgRect = new RectF(1f, 1f, sizePx - 1f, sizePx - 1f);
         c.drawRoundRect(bgRect, radius, radius, bgPaint);

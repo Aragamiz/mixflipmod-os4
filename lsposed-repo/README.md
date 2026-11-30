@@ -4,7 +4,7 @@
 
 - **源码仓库**：[Aragamiz/mixflipmod-os4](https://github.com/Aragamiz/mixflipmod-os4)
 - **安装提示**：使用本派生版前请先卸载原版 `cn.zeldati.mixflipmod`，避免 Hook 冲突；更新后请使用 `--no-incremental` 安装并按需重启。
-- **Release Tag 格式**：`16-1.5.0`（`[versionCode]-[versionName]`）
+- **Release Tag 格式**：`17-1.5.1`（`[versionCode]-[versionName]`）
 
 ## 主要增强功能
 
@@ -16,6 +16,10 @@
 - 修复 OS4 下失效的外屏通知菜单、控制中心、`3+3` 设备中心与媒体/焦点通知柔光玻璃
 - 外屏小部件轻柔光玻璃与 **7 档通透度实时调节**（规避 Vulkan ANR 并支持深底自动反白）
 - 微信输入法 4.0.1+ 正置避让 / 倒置全宽适配、外屏拨号盘对齐、计算器与网易云外屏修复、合盖唤醒小爱直达陪伴模式
+
+## v1.5.1 更新亮点
+
+- 修复摄像头在下方时桌面大文件夹拖至最顶部回弹闪屏，并统一桌面文件夹与展开弹层/小部件的烟熏磨砂玻璃观感
 
 ## v1.5.0 更新亮点
 
