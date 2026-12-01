@@ -513,14 +513,52 @@ public final class FlipFolderStore {
         return remote;
     }
 
+    public static boolean isPackageInstalled(Context ctx, String pkg) {
+        if (ctx == null || TextUtils.isEmpty(pkg)) return false;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            if (pm == null) return true;
+            pm.getPackageInfo(pkg, 0);
+            return true;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** 自动清理已卸载的应用包名，防止卸载后在文件夹里残留默认绿机器人图标且无法删除 */
+    public static boolean pruneUninstalledFromFolder(Context ctx, FolderItem folder) {
+        if (ctx == null || folder == null) return false;
+        boolean changed = false;
+        for (int i = folder.packages.size() - 1; i >= 0; i--) {
+            String p = folder.packages.get(i);
+            if (!isPackageInstalled(ctx, p)) {
+                folder.packages.remove(i);
+                changed = true;
+            }
+        }
+        for (int i = folder.hiddenFromDesktop.size() - 1; i >= 0; i--) {
+            String p = folder.hiddenFromDesktop.get(i);
+            if (!folder.packages.contains(p) || !isPackageInstalled(ctx, p)) {
+                folder.hiddenFromDesktop.remove(i);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     public static FolderItem loadWidgetFolder(Context ctx) {
         String raw = readJson(ctx, PREF_KEY_WIDGET_FOLDER);
         if (!TextUtils.isEmpty(raw)) {
             try {
                 FolderItem item = FolderItem.fromJson(new JSONObject(raw));
-                if (item != null && !item.packages.isEmpty()) {
-                    trimToMax(item.packages, MAX_WIDGET_APPS);
-                    return item;
+                if (item != null) {
+                    pruneUninstalledFromFolder(ctx, item);
+                    if (!item.packages.isEmpty()) {
+                        trimToMax(item.packages, MAX_WIDGET_APPS);
+                        return item;
+                    }
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "parse widget folder failed", t);
@@ -559,9 +597,12 @@ public final class FlipFolderStore {
                 JSONArray arr = new JSONArray(raw);
                 for (int i = 0; i < arr.length(); i++) {
                     FolderItem f = FolderItem.fromJson(arr.optJSONObject(i));
-                    if (f != null && !f.packages.isEmpty()) {
-                        out.add(f);
-                        byId.put(f.id, f);
+                    if (f != null) {
+                        pruneUninstalledFromFolder(ctx, f);
+                        if (!f.packages.isEmpty()) {
+                            out.add(f);
+                            byId.put(f.id, f);
+                        }
                     }
                 }
             } catch (Throwable t) {

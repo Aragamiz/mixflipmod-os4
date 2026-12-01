@@ -38,6 +38,10 @@ import java.util.List;
  */
 public final class DexPatcher {
 
+    private static final String TARGET_VER = "1.5.4";
+    private static final String ORIG_PKG = "cn.zeldati.mixflipmod";
+    private static final String TARGET_PKG = "io.github.aragamiz.mixflipmod_os4";
+
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
             System.err.println("Usage: DexPatcher <in.dex> <out.dex>");
@@ -50,6 +54,7 @@ public final class DexPatcher {
         boolean patchedMain = false;
         boolean patchedIx1 = false;
         int replacedVer = 0;
+        int replacedPkg = 0;
 
         DexPool pool = new DexPool(Opcodes.forApi(33));
         for (ClassDef cd : dexFile.getClasses()) {
@@ -63,10 +68,18 @@ public final class DexPatcher {
                     if ("1.0.8-flip2".equals(val)) {
                         newFields.add(new ImmutableField(
                                 f.getDefiningClass(), f.getName(), f.getType(), f.getAccessFlags(),
-                                new ImmutableStringEncodedValue("1.5.3"),
+                                new ImmutableStringEncodedValue(TARGET_VER),
                                 f.getAnnotations(), f.getHiddenApiRestrictions()));
                         classModified = true;
                         replacedVer++;
+                        continue;
+                    } else if (ORIG_PKG.equals(val)) {
+                        newFields.add(new ImmutableField(
+                                f.getDefiningClass(), f.getName(), f.getType(), f.getAccessFlags(),
+                                new ImmutableStringEncodedValue(TARGET_PKG),
+                                f.getAnnotations(), f.getHiddenApiRestrictions()));
+                        classModified = true;
+                        replacedPkg++;
                         continue;
                     }
                 }
@@ -193,9 +206,18 @@ public final class DexPatcher {
                                 }
                                 int reg = ((com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction) inst).getRegisterA();
                                 mut.replaceInstruction(idx, new BuilderInstruction21c(
-                                        Opcode.CONST_STRING, reg, new ImmutableStringReference("1.5.0")));
+                                        Opcode.CONST_STRING, reg, new ImmutableStringReference(TARGET_VER)));
                                 methodMod = true;
                                 replacedVer++;
+                            } else if (ORIG_PKG.equals(s) && inst.getOpcode() == Opcode.CONST_STRING) {
+                                if (mut == null) {
+                                    mut = new MutableMethodImplementation(impl);
+                                }
+                                int reg = ((com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction) inst).getRegisterA();
+                                mut.replaceInstruction(idx, new BuilderInstruction21c(
+                                        Opcode.CONST_STRING, reg, new ImmutableStringReference(TARGET_PKG)));
+                                methodMod = true;
+                                replacedPkg++;
                             }
                         }
                         idx++;
@@ -227,6 +249,6 @@ public final class DexPatcher {
             throw new IllegalStateException("Patch incomplete: main=" + patchedMain + " ix1=" + patchedIx1);
         }
         pool.writeTo(new FileDataStore(outFile));
-        System.out.println("DEX_PATCH_OK: MainActivity.onCreate + ix1.d (verStrings=" + replacedVer + ")");
+        System.out.println("DEX_PATCH_OK: MainActivity.onCreate + ix1.d (verStrings=" + replacedVer + ", pkgStrings=" + replacedPkg + ")");
     }
 }

@@ -681,7 +681,22 @@ public final class FlipFolderManagerUI {
         if (content == null) return;
 
         List<AppEntry> allApps = queryLaunchableApps(act);
-        final Set<String> chosen = new LinkedHashSet<>(initial);
+        final Set<String> chosen = new LinkedHashSet<>();
+        for (String p0 : initial) {
+            if (FlipFolderStore.isPackageInstalled(act, p0)) {
+                chosen.add(p0);
+            }
+        }
+        // 兜底：若某已安装应用无桌面 Launcher 入口但已在文件夹中，仍将其补入列表允许用户取消勾选
+        Set<String> allListedPkgs = new LinkedHashSet<>();
+        for (AppEntry e : allApps) {
+            allListedPkgs.add(e.pkg);
+        }
+        for (String cp : chosen) {
+            if (!allListedPkgs.contains(cp)) {
+                allApps.add(new AppEntry(cp, FlipFolderStore.loadAppLabel(act, cp)));
+            }
+        }
         final java.util.Map<String, String> otherMap = otherFolderMap != null
                 ? otherFolderMap : Collections.emptyMap();
         final Set<String> curHidden = currentFolderHiddenPkgs != null

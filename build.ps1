@@ -39,8 +39,8 @@ if (![System.IO.Path]::IsPathRooted($KsFile)) { $KsFile = (Resolve-Path (Join-Pa
 if (!$KeyAlias) { $KeyAlias = "flipclock" }
 
 $TargetPkg = "io.github.aragamiz.mixflipmod_os4"
-$TargetVerCode = "19"
-$TargetVer = "1.5.3"
+$TargetVerCode = "20"
+$TargetVer = "1.5.4"
 $ReleaseTag = "$TargetVerCode-$TargetVer"
 $ReleaseDir = Join-Path $Here ("release\" + $ReleaseTag)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
@@ -163,6 +163,8 @@ def patch_axml_strings(data, replacements):
         s = raw.decode('utf-16le')
         if s in replacements:
             s = replacements[s]
+        elif s.startswith('cn.zeldati.mixflipmod.'):
+            s = target_pkg + s[len('cn.zeldati.mixflipmod'):]
         enc = s.encode('utf-16le')
         new_offsets.append(len(new_data))
         new_data += struct.pack('<H', len(s)) + enc + b'\x00\x00'

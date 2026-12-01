@@ -163,14 +163,14 @@ public final class FlipFolderPopup {
             tlp.bottomMargin = dp(ctx, 10);
             container.addView(titleTv, tlp);
 
-            // 毛玻璃卡片：在实时模糊的桌面之上叠一层与未展开大文件夹一致的柔光玻璃卡片
+            // 毛玻璃卡片：padding 放在内部 grid 上而非 card 上，让滚动图标顺滑贴合 24dp 圆角边缘并用柔和渐隐，彻底消除上下平切缺口
             LinearLayout card = new LinearLayout(ctx);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setGravity(Gravity.CENTER_HORIZONTAL);
-            card.setPadding(dp(ctx, 14), dp(ctx, 16), dp(ctx, 14), dp(ctx, 16));
+            card.setPadding(0, 0, 0, 0);
             card.setClickable(true);
-            card.setClipChildren(false);
-            card.setClipToPadding(false);
+            card.setClipChildren(true);
+            card.setClipToPadding(true);
 
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(ctx, 24));
@@ -180,14 +180,24 @@ public final class FlipFolderPopup {
             WidgetGlassHook.applyNativeGlassToCard(card, !darkGlass, dp(ctx, 24));
             // 叠加柔和玻璃底色与描边，确保无论壁纸明暗都有清晰温润的玻璃卡片轮廓
             card.setBackground(bg);
+            card.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(ctx, 24));
+                }
+            });
+            card.setClipToOutline(true);
 
-            // 3 列应用网格（图标尺寸、间距与字色阴影对齐外屏桌面原版图标；关闭裁剪以支持跨行自由拖拽换位）
+            // 3 列应用网格（图标尺寸、间距与字色阴影对齐外屏桌面原版图标；滚动区域撑满卡片并开启柔和渐隐边缘）
             ScrollView scroll = new ScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
-            scroll.setClipChildren(false);
+            scroll.setVerticalFadingEdgeEnabled(true);
+            scroll.setFadingEdgeLength(dp(ctx, 18));
+            scroll.setClipChildren(true);
             scroll.setClipToPadding(false);
             LinearLayout grid = new LinearLayout(ctx);
             grid.setOrientation(LinearLayout.VERTICAL);
+            grid.setPadding(dp(ctx, 14), dp(ctx, 16), dp(ctx, 14), dp(ctx, 16));
             grid.setClipChildren(false);
             grid.setClipToPadding(false);
             scroll.addView(grid);
