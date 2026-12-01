@@ -40,12 +40,18 @@ public final class FlipFolderStore {
     public static final String PREF_NAME = "mixflipmod";
     public static final String PREF_KEY_WIDGET_FOLDER = "flipextra_widget_folder_v1";
     public static final String PREF_KEY_DESKTOP_FOLDERS = "flipextra_desktop_folders_v1";
+    public static final String PREF_KEY_WIDGET_FOLDER_TS = "flipextra_widget_folder_ts";
+    public static final String PREF_KEY_DESKTOP_FOLDERS_TS = "flipextra_desktop_folders_ts";
+    public static final String PREF_KEY_SIDE_AUTO_FILL = "flipextra_side_auto_fill";
 
     public static final String ACTION_FOLDERS_CHANGED = "com.collasong.flipextra.ACTION_FOLDERS_CHANGED";
     public static final String ACTION_OUTER_DESKTOP_PKGS = "com.collasong.flipextra.ACTION_OUTER_DESKTOP_PKGS";
     public static final String ACTION_REQUEST_OUTER_PKGS = "com.collasong.flipextra.ACTION_REQUEST_OUTER_PKGS";
     public static final String EXTRA_WIDGET_JSON = "widget_json";
     public static final String EXTRA_DESKTOP_JSON = "desktop_json";
+    public static final String EXTRA_WIDGET_TS = "widget_ts";
+    public static final String EXTRA_DESKTOP_TS = "desktop_ts";
+    public static final String EXTRA_SIDE_AUTO_FILL = "side_auto_fill";
     public static final String EXTRA_OUTER_PKGS = "outer_pkgs";
 
     public static final String WIDGET_TYPE_FOLDER = "flipextra_folder";
@@ -69,6 +75,14 @@ public final class FlipFolderStore {
 
     private static volatile String sCachedWidgetJson;
     private static volatile String sCachedDesktopJson;
+    private static volatile List<FolderItem> sParsedDesktopFolders;
+    private static volatile java.util.Map<String, FolderItem> sDesktopFolderById;
+    private static volatile Boolean sCachedSideAutoFill;
+    private static volatile boolean sMirrorUnavailableAtLoad = false;
+    private static final android.util.LruCache<String, Drawable> sIconCache =
+            new android.util.LruCache<>(96);
+    private static final android.util.LruCache<String, String> sLabelCache =
+            new android.util.LruCache<>(128);
 
     private FlipFolderStore() {
     }
@@ -78,9 +92,11 @@ public final class FlipFolderStore {
         public String name;
         public int colSpan = 1;     // 1..3
         public int rowSpan = 1;     // 1..3
+        public int sizeRev = 0;     // FlipMod 侧显式改尺寸时递增，避免编辑其他项时冲掉外屏手调尺寸
         public int anchorIndex = -1; // 桌面期望排序位（-1 表示跟随首应用原位）
         public boolean smartSort = true; // 仿内屏官方智能排序（常用/最近使用自动前移）
         public final List<String> packages = new ArrayList<>();
+        public final List<String> hiddenFromDesktop = new ArrayList<>(); // 可选：从外屏桌面隐藏的文件夹内已有图标
 
         public FolderItem(String id, String name, List<String> pkgs) {
             this.id = id;
@@ -119,6 +135,7 @@ public final class FlipFolderStore {
                 obj.put("name", name);
                 obj.put("colSpan", clampSpan(colSpan));
                 obj.put("rowSpan", clampSpan(rowSpan));
+                obj.put("sizeRev", sizeRev);
                 obj.put("anchorIndex", anchorIndex);
                 obj.put("smartSort", smartSort);
                 JSONArray arr = new JSONArray();
@@ -128,6 +145,13 @@ public final class FlipFolderStore {
                     }
                 }
                 obj.put("packages", arr);
+                JSONArray hiddenArr = new JSONArray();
+                for (String hp : hiddenFromDesktop) {
+                    if (!TextUtils.isEmpty(hp) && packages.contains(hp)) {
+                        hiddenArr.put(hp);
+                    }
+                }
+                obj.put("hiddenFromDesktop", hiddenArr);
             } catch (Throwable ignored) {
             }
             return obj;
@@ -158,7 +182,18 @@ public final class FlipFolderStore {
                 id = "f_" + System.currentTimeMillis();
             }
             FolderItem item = new FolderItem(id, name, colSpan, rowSpan, anchorIndex, pkgs);
+            item.sizeRev = obj.optInt("sizeRev", 0);
             item.smartSort = smartSort;
+            JSONArray hiddenArr = obj.optJSONArray("hiddenFromDesktop");
+            if (hiddenArr != null) {
+                Set<String> seenH = new LinkedHashSet<>();
+                for (int i = 0; i < hiddenArr.length(); i++) {
+                    String hp = hiddenArr.optString(i, "");
+                    if (!TextUtils.isEmpty(hp) && pkgs.contains(hp) && seenH.add(hp)) {
+                        item.hiddenFromDesktop.add(hp);
+                    }
+                }
+            }
             return item;
         }
     }
@@ -173,24 +208,176 @@ public final class FlipFolderStore {
         if (intent == null) {
             return;
         }
+        if (intent.hasExtra(EXTRA_SIDE_AUTO_FILL)) {
+            boolean enabled = intent.getBooleanExtra(EXTRA_SIDE_AUTO_FILL, true);
+            sCachedSideAutoFill = enabled;
+            if (ctx != null) {
+                try {
+                    ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
+                            .edit().putBoolean(PREF_KEY_SIDE_AUTO_FILL, enabled).commit();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
         String wJson = intent.getStringExtra(EXTRA_WIDGET_JSON);
         String dJson = intent.getStringExtra(EXTRA_DESKTOP_JSON);
+        long wTs = intent.getLongExtra(EXTRA_WIDGET_TS, System.currentTimeMillis());
+        long dTs = intent.getLongExtra(EXTRA_DESKTOP_TS, System.currentTimeMillis());
         if (wJson != null) {
             sCachedWidgetJson = wJson;
-            saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, wJson);
+            saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, wJson, wTs);
         }
         if (dJson != null) {
-            // 合并已有文件夹在 FlipHome 侧已调整过的 anchorIndex / colSpan / rowSpan，避免在 FlipMod 添加新文件夹时冲掉旧文件夹位置
+            // 合并已有文件夹在 FlipHome 侧已调整过的 anchorIndex，避免在 FlipMod 添加新文件夹时冲掉旧文件夹位置
             String merged = mergePreservingDesktopPositions(ctx, dJson);
             sCachedDesktopJson = merged;
-            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, merged);
+            invalidateDesktopFolderCache();
+            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, merged, dTs);
         }
+    }
+
+    public static boolean isSideAutoFillEnabled(Context ctx) {
+        Boolean cached = sCachedSideAutoFill;
+        if (cached != null) return cached;
+        if (ctx != null && isFlipModPkg(ctx.getPackageName())) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE);
+                if (sp.contains(PREF_KEY_SIDE_AUTO_FILL)) {
+                    boolean v = sp.getBoolean(PREF_KEY_SIDE_AUTO_FILL, true);
+                    sCachedSideAutoFill = v;
+                    return v;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (ctx != null && isUserUnlockedSafe(ctx)) {
+            try {
+                SharedPreferences sp = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE);
+                if (sp.contains(PREF_KEY_SIDE_AUTO_FILL)) {
+                    boolean v = sp.getBoolean(PREF_KEY_SIDE_AUTO_FILL, true);
+                    sCachedSideAutoFill = v;
+                    return v;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        boolean v = XposedCompat.getBool(PREF_KEY_SIDE_AUTO_FILL, true);
+        sCachedSideAutoFill = v;
+        return v;
+    }
+
+    public static void setSideAutoFillEnabled(Context ctx, boolean enabled) {
+        sCachedSideAutoFill = enabled;
+        if (ctx == null) return;
+        try {
+            SharedPreferences remoteSp = ExtraPrefsUI.getRemotePrefs();
+            if (remoteSp != null) {
+                remoteSp.edit().putBoolean(PREF_KEY_SIDE_AUTO_FILL, enabled).apply();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE)
+                    .edit().putBoolean(PREF_KEY_SIDE_AUTO_FILL, enabled).commit();
+        } catch (Throwable ignored) {
+        }
+        try {
+            Intent intent = new Intent(ACTION_FOLDERS_CHANGED);
+            intent.setPackage("com.miui.fliphome");
+            intent.putExtra(EXTRA_SIDE_AUTO_FILL, enabled);
+            ctx.sendBroadcast(intent);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean isUserUnlockedSafe(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            android.os.UserManager um = (android.os.UserManager) ctx.getSystemService(Context.USER_SERVICE);
+            return um == null || um.isUserUnlocked();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    /** 若开机未解锁前（Direct Boot）曾读不到 flipextra_mirror，解锁后立刻清除临时缓存并触发桌面重载 */
+    public static boolean consumeNeedsUnlockReload(Context ctx) {
+        if (sMirrorUnavailableAtLoad && isUserUnlockedSafe(ctx)) {
+            sMirrorUnavailableAtLoad = false;
+            sCachedDesktopJson = null;
+            sCachedSideAutoFill = null;
+            invalidateDesktopFolderCache();
+            return true;
+        }
+        return false;
+    }
+
+    public static void invalidateDesktopFolderCache() {
+        sParsedDesktopFolders = null;
+        sDesktopFolderById = null;
+    }
+
+    /** 检查 RemotePreferences 是否有比本地 mirror 更新的桌面文件夹改动（兜底 FlipHome 冻结漏收广播） */
+    public static boolean syncDesktopFoldersFromRemoteIfNewer(Context ctx) {
+        if (ctx == null || isFlipModPkg(ctx.getPackageName()) || !isUserUnlockedSafe(ctx)) return false;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE);
+            long mirrorTs = parseLongSafe(sp.getString(PREF_KEY_DESKTOP_FOLDERS_TS, "0"));
+            long remoteTs = parseLongSafe(XposedCompat.getString(PREF_KEY_DESKTOP_FOLDERS_TS, "0"));
+            if (remoteTs > mirrorTs) {
+                String remote = XposedCompat.getString(PREF_KEY_DESKTOP_FOLDERS, null);
+                if (!TextUtils.isEmpty(remote)) {
+                    String mirror = sp.getString(PREF_KEY_DESKTOP_FOLDERS, null);
+                    String merged = mergePreservingDesktopPositionsFromRaw(mirror, remote);
+                    sCachedDesktopJson = merged;
+                    invalidateDesktopFolderCache();
+                    saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, merged, remoteTs);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    /** O(1) 内存查找，避免 getSpanSize / bindItem 在滚动与拖拽期间反复解析 JSON 导致卡顿 */
+    public static FolderItem findDesktopFolderFast(Context ctx, String id) {
+        if (TextUtils.isEmpty(id)) return null;
+        java.util.Map<String, FolderItem> map = sDesktopFolderById;
+        if (map == null) {
+            loadDesktopFolders(ctx);
+            map = sDesktopFolderById;
+        }
+        return map != null ? map.get(id) : null;
     }
 
     private static String mergePreservingDesktopPositions(Context ctx, String incomingJson) {
         try {
             List<FolderItem> existing = loadDesktopFolders(ctx);
-            if (existing.isEmpty()) return incomingJson;
+            return mergePreservingDesktopPositionsFromList(existing, incomingJson);
+        } catch (Throwable ignored) {
+            return incomingJson;
+        }
+    }
+
+    private static String mergePreservingDesktopPositionsFromRaw(String existingJson, String incomingJson) {
+        if (TextUtils.isEmpty(existingJson)) return incomingJson;
+        try {
+            List<FolderItem> existing = new ArrayList<>();
+            JSONArray arr = new JSONArray(existingJson);
+            for (int i = 0; i < arr.length(); i++) {
+                FolderItem f = FolderItem.fromJson(arr.optJSONObject(i));
+                if (f != null && !f.packages.isEmpty()) existing.add(f);
+            }
+            return mergePreservingDesktopPositionsFromList(existing, incomingJson);
+        } catch (Throwable ignored) {
+            return incomingJson;
+        }
+    }
+
+    private static String mergePreservingDesktopPositionsFromList(List<FolderItem> existing, String incomingJson) {
+        try {
+            if (existing == null || existing.isEmpty()) return incomingJson;
             java.util.Map<String, FolderItem> byId = new java.util.HashMap<>();
             for (FolderItem ef : existing) {
                 byId.put(ef.id, ef);
@@ -201,8 +388,16 @@ public final class FlipFolderStore {
                 FolderItem nf = FolderItem.fromJson(inArr.optJSONObject(i));
                 if (nf == null || nf.packages.isEmpty()) continue;
                 FolderItem old = byId.get(nf.id);
-                if (old != null && old.anchorIndex >= 0 && nf.anchorIndex < 0) {
-                    nf.anchorIndex = old.anchorIndex;
+                if (old != null) {
+                    if (old.anchorIndex >= 0 && nf.anchorIndex < 0) {
+                        nf.anchorIndex = old.anchorIndex;
+                    }
+                    // 若 FlipMod 侧未显式修改此文件夹尺寸（sizeRev 未增），保留外屏手调后的 colSpan/rowSpan
+                    if (nf.sizeRev <= old.sizeRev) {
+                        nf.colSpan = old.colSpan;
+                        nf.rowSpan = old.rowSpan;
+                        nf.sizeRev = old.sizeRev;
+                    }
                 }
                 outArr.put(nf.toJson());
             }
@@ -217,13 +412,39 @@ public final class FlipFolderStore {
                 || "io.github.aragamiz.mixflipmod_os4".equals(pkg);
     }
 
+    private static String tsKeyFor(String key) {
+        return PREF_KEY_WIDGET_FOLDER.equals(key) ? PREF_KEY_WIDGET_FOLDER_TS : PREF_KEY_DESKTOP_FOLDERS_TS;
+    }
+
+    private static long parseLongSafe(String s) {
+        if (TextUtils.isEmpty(s)) return 0L;
+        try {
+            return Long.parseLong(s.trim());
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
     private static void saveLocalMirror(Context ctx, String key, String json) {
-        if (ctx == null) {
+        saveLocalMirror(ctx, key, json, -1L);
+    }
+
+    private static void saveLocalMirror(Context ctx, String key, String json, long explicitTs) {
+        if (ctx == null || !isUserUnlockedSafe(ctx)) {
             return;
         }
         try {
-            ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
-                    .edit().putString(key, json).commit();
+            SharedPreferences sp = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE);
+            String tk = tsKeyFor(key);
+            long curTs = parseLongSafe(sp.getString(tk, "0"));
+            long remoteTs = parseLongSafe(XposedCompat.getString(tk, "0"));
+            // FlipHome 本地拖拽/缩放落盘（explicitTs <= 0）写入真实当前时间戳，防止重启后被旧 RemotePrefs 覆盖还原！
+            long now = System.currentTimeMillis();
+            long targetTs = explicitTs > 0
+                    ? Math.max(explicitTs, curTs)
+                    : Math.max(now, Math.max(curTs, remoteTs));
+            // 仅在松手/缩放确认时调用（绝不在拖动帧中调用），使用同步 commit() 彻底防止重启丢配置
+            sp.edit().putString(key, json).putString(tk, String.valueOf(targetTs)).commit();
         } catch (Throwable ignored) {
         }
     }
@@ -258,18 +479,38 @@ public final class FlipFolderStore {
             } catch (Throwable ignored) {
             }
         }
-        // FlipHome 侧优先读实时同步/本地调大小落盘的 flipextra_mirror，避免重启后被旧版 RemotePrefs 覆盖
-        if (ctx != null) {
+        // FlipHome 侧：若处于开机未解锁前（Direct Boot），CE 存储尚不可读，绝不用 RemotePrefs 覆写 mirror 或写死缓存
+        String tk = tsKeyFor(key);
+        String mirror = null;
+        long mirrorTs = 0L;
+        boolean mirrorReadable = false;
+        if (ctx != null && isUserUnlockedSafe(ctx)) {
             try {
-                String mirror = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE)
-                        .getString(key, null);
-                if (mirror != null) {
-                    return mirror;
-                }
+                SharedPreferences sp = ctx.getSharedPreferences("flipextra_mirror", Context.MODE_PRIVATE);
+                mirror = sp.getString(key, null);
+                mirrorTs = parseLongSafe(sp.getString(tk, "0"));
+                mirrorReadable = true;
             } catch (Throwable ignored) {
+                mirrorReadable = false;
             }
         }
-        return XposedCompat.getString(key, null);
+        if (!mirrorReadable) {
+            sMirrorUnavailableAtLoad = true;
+            return XposedCompat.getString(key, null);
+        }
+        String remote = XposedCompat.getString(key, null);
+        long remoteTs = parseLongSafe(XposedCompat.getString(tk, "0"));
+        if (!TextUtils.isEmpty(remote) && (mirror == null || remoteTs > mirrorTs)) {
+            String resolved = PREF_KEY_DESKTOP_FOLDERS.equals(key)
+                    ? mergePreservingDesktopPositionsFromRaw(mirror, remote)
+                    : remote;
+            saveLocalMirror(ctx, key, resolved, remoteTs > 0 ? remoteTs : System.currentTimeMillis());
+            return resolved;
+        }
+        if (mirror != null) {
+            return mirror;
+        }
+        return remote;
     }
 
     public static FolderItem loadWidgetFolder(Context ctx) {
@@ -297,15 +538,21 @@ public final class FlipFolderStore {
         String json = item.toJson().toString();
         sCachedWidgetJson = json;
         if (isFlipModPkg(ctx.getPackageName())) {
-            writeFlipModPref(ctx, PREF_KEY_WIDGET_FOLDER, json);
-            broadcastChange(ctx, json, null);
+            long ts = System.currentTimeMillis();
+            writeFlipModPref(ctx, PREF_KEY_WIDGET_FOLDER, json, ts);
+            broadcastChange(ctx, json, null, ts, 0L);
         } else {
             saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, json);
         }
     }
 
     public static List<FolderItem> loadDesktopFolders(Context ctx) {
+        List<FolderItem> cached = sParsedDesktopFolders;
+        if (cached != null) {
+            return new ArrayList<>(cached);
+        }
         List<FolderItem> out = new ArrayList<>();
+        java.util.Map<String, FolderItem> byId = new java.util.HashMap<>();
         String raw = readJson(ctx, PREF_KEY_DESKTOP_FOLDERS);
         if (!TextUtils.isEmpty(raw)) {
             try {
@@ -314,13 +561,18 @@ public final class FlipFolderStore {
                     FolderItem f = FolderItem.fromJson(arr.optJSONObject(i));
                     if (f != null && !f.packages.isEmpty()) {
                         out.add(f);
+                        byId.put(f.id, f);
                     }
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "parse desktop folders failed", t);
             }
         }
-        return out;
+        if (!sMirrorUnavailableAtLoad) {
+            sParsedDesktopFolders = out;
+            sDesktopFolderById = byId;
+        }
+        return new ArrayList<>(out);
     }
 
     public static void saveDesktopFolders(Context ctx, List<FolderItem> folders) {
@@ -328,35 +580,44 @@ public final class FlipFolderStore {
             return;
         }
         JSONArray arr = new JSONArray();
+        List<FolderItem> cleanList = new ArrayList<>();
+        java.util.Map<String, FolderItem> byId = new java.util.HashMap<>();
         if (folders != null) {
             for (FolderItem f : folders) {
                 if (f != null && !f.packages.isEmpty()) {
                     arr.put(f.toJson());
+                    cleanList.add(f);
+                    byId.put(f.id, f);
                 }
             }
         }
         String json = arr.toString();
         sCachedDesktopJson = json;
+        sParsedDesktopFolders = cleanList;
+        sDesktopFolderById = byId;
         if (isFlipModPkg(ctx.getPackageName())) {
-            writeFlipModPref(ctx, PREF_KEY_DESKTOP_FOLDERS, json);
-            broadcastChange(ctx, null, json);
+            long ts = System.currentTimeMillis();
+            writeFlipModPref(ctx, PREF_KEY_DESKTOP_FOLDERS, json, ts);
+            broadcastChange(ctx, null, json, 0L, ts);
         } else {
             saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, json);
         }
     }
 
-    private static void writeFlipModPref(Context ctx, String key, String json) {
+    private static void writeFlipModPref(Context ctx, String key, String json, long ts) {
+        String tk = tsKeyFor(key);
+        String tsStr = String.valueOf(ts);
         try {
             SharedPreferences remoteSp = ExtraPrefsUI.getRemotePrefs();
             if (remoteSp != null) {
-                remoteSp.edit().putString(key, json).apply();
+                remoteSp.edit().putString(key, json).putString(tk, tsStr).apply();
             }
         } catch (Throwable t) {
             Log.w(TAG, "write remoteSp failed", t);
         }
         try {
             ctx.getSharedPreferences("flipextra_folders", Context.MODE_PRIVATE)
-                    .edit().putString(key, json).commit();
+                    .edit().putString(key, json).putString(tk, tsStr).commit();
         } catch (Throwable t) {
             Log.w(TAG, "write local flipextra_folders failed", t);
         }
@@ -377,14 +638,21 @@ public final class FlipFolderStore {
     }
 
     public static void broadcastChange(Context ctx, String widgetJson, String desktopJson) {
+        long now = System.currentTimeMillis();
+        broadcastChange(ctx, widgetJson, desktopJson, widgetJson != null ? now : 0L, desktopJson != null ? now : 0L);
+    }
+
+    public static void broadcastChange(Context ctx, String widgetJson, String desktopJson, long widgetTs, long desktopTs) {
         try {
             Intent intent = new Intent(ACTION_FOLDERS_CHANGED);
             intent.setPackage("com.miui.fliphome");
             if (widgetJson != null) {
                 intent.putExtra(EXTRA_WIDGET_JSON, widgetJson);
+                if (widgetTs > 0) intent.putExtra(EXTRA_WIDGET_TS, widgetTs);
             }
             if (desktopJson != null) {
                 intent.putExtra(EXTRA_DESKTOP_JSON, desktopJson);
+                if (desktopTs > 0) intent.putExtra(EXTRA_DESKTOP_TS, desktopTs);
             }
             ctx.sendBroadcast(intent);
         } catch (Throwable t) {
@@ -454,8 +722,17 @@ public final class FlipFolderStore {
         if (ctx == null || TextUtils.isEmpty(pkg)) {
             return null;
         }
+        Drawable cached = sIconCache.get(pkg);
+        if (cached != null) {
+            Drawable.ConstantState cs = cached.getConstantState();
+            return cs != null ? cs.newDrawable(ctx.getResources()) : cached;
+        }
         try {
-            return ctx.getPackageManager().getApplicationIcon(pkg);
+            Drawable d = ctx.getPackageManager().getApplicationIcon(pkg);
+            if (d != null) {
+                sIconCache.put(pkg, d);
+            }
+            return d;
         } catch (Throwable ignored) {
             return null;
         }
@@ -465,12 +742,18 @@ public final class FlipFolderStore {
         if (ctx == null || TextUtils.isEmpty(pkg)) {
             return pkg != null ? pkg : "";
         }
+        String cached = sLabelCache.get(pkg);
+        if (cached != null) {
+            return cached;
+        }
         try {
             PackageManager pm = ctx.getPackageManager();
             ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
             CharSequence cs = pm.getApplicationLabel(ai);
             if (!TextUtils.isEmpty(cs)) {
-                return cs.toString();
+                String label = cs.toString();
+                sLabelCache.put(pkg, label);
+                return label;
             }
         } catch (Throwable ignored) {
         }

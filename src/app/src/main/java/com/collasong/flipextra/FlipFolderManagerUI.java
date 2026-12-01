@@ -327,6 +327,24 @@ public final class FlipFolderManagerUI {
         body.removeAllViews();
         List<FlipFolderStore.FolderItem> folders = FlipFolderStore.loadDesktopFolders(act);
 
+        // 全局开关：多行大文件夹（2×2 / 1×2 / 1×3 / 2×3）侧边自动补位
+        boolean sideFillOn = FlipFolderStore.isSideAutoFillEnabled(act);
+        LinearLayout optCard = makeCard(act, p);
+        optCard.addView(makeSettingRow(act, p,
+                "多行大文件夹侧边自动补位",
+                sideFillOn
+                        ? "已开启：2×2 / 1×2 右侧自动填满图标（长按侧边图标可移出解绑或移除）"
+                        : "已关闭：绝不绑定旁边图标，所有图标独立自由拖动（2×2 右下角留白）",
+                v -> {
+                    boolean next = !sideFillOn;
+                    FlipFolderStore.setSideAutoFillEnabled(act, next);
+                    Toast.makeText(act,
+                            next ? "已开启侧边自动补位" : "已关闭侧边自动补位（不绑定旁边图标）",
+                            Toast.LENGTH_SHORT).show();
+                    renderDesktopBody(act, p, body);
+                }));
+        body.addView(optCard);
+
         if (folders.isEmpty()) {
             LinearLayout emptyCard = makeCard(act, p);
             emptyCard.setPadding(dp(act, 20), dp(act, 28), dp(act, 20), dp(act, 28));
@@ -379,26 +397,49 @@ public final class FlipFolderManagerUI {
                         v -> showSizePickerDialog(act, f, (colSpan, rowSpan) -> {
                             f.colSpan = colSpan;
                             f.rowSpan = rowSpan;
+                            f.sizeRev++;
                             FlipFolderStore.saveDesktopFolders(act, folders);
                             Toast.makeText(act, "已设为 " + f.sizeLabel(), Toast.LENGTH_SHORT).show();
                             renderDesktopBody(act, p, body);
                         })));
 
-                // 选择应用
+                // 选择应用（自动排除已在其他桌面文件夹中的应用，并显示准确提示）
                 card.addView(makeDivider(act, p));
+                java.util.Map<String, String> otherFolderMap = collectOtherDesktopFolderMap(folders, f.id);
+                Set<String> otherHiddenPkgs = collectOtherDesktopHiddenPkgs(folders, f.id);
                 card.addView(makeSettingRow(act, p, "选择应用",
                         "已选 " + f.packages.size() + " 个（支持搜索，已选置顶）",
                         v -> openAppPickerOverlay(act, p, "选择「" + f.name + "」应用",
-                                f.packages, 0, selected -> {
+                                f.packages, 0, otherFolderMap, otherHiddenPkgs,
+                                new LinkedHashSet<>(f.hiddenFromDesktop), true, selected -> {
                                     if (selected.isEmpty()) {
                                         folders.remove(index);
                                     } else {
                                         f.packages.clear();
                                         f.packages.addAll(selected);
+                                        f.hiddenFromDesktop.retainAll(selected);
                                     }
                                     FlipFolderStore.saveDesktopFolders(act, folders);
                                     renderDesktopBody(act, p, body);
                                 })));
+
+                // 在桌面去掉文件夹内已有图标（可选去掉哪几个，排除已在其他文件夹中的图标并显示提示）
+                card.addView(makeDivider(act, p));
+                int hiddenCnt = f.hiddenFromDesktop.size();
+                card.addView(makeSettingRow(act, p, "在桌面去掉文件夹内图标",
+                        hiddenCnt == 0
+                                ? "未去掉（当前全部与桌面单图标共存，可按需勾选隐藏）"
+                                : "已从外屏桌面隐藏 " + hiddenCnt + " 个文件夹内图标",
+                        v -> openHideDesktopIconsOverlay(act, p, f, otherFolderMap, otherHiddenPkgs, updatedHidden -> {
+                            f.hiddenFromDesktop.clear();
+                            f.hiddenFromDesktop.addAll(updatedHidden);
+                            FlipFolderStore.saveDesktopFolders(act, folders);
+                            Toast.makeText(act,
+                                    updatedHidden.isEmpty() ? "已恢复桌面单图标共存"
+                                            : "已从桌面隐藏 " + updatedHidden.size() + " 个图标",
+                                    Toast.LENGTH_SHORT).show();
+                            renderDesktopBody(act, p, body);
+                        })));
 
                 // 应用排序（独立）
                 card.addView(makeDivider(act, p));
@@ -453,8 +494,11 @@ public final class FlipFolderManagerUI {
         blp.topMargin = dp(act, 20);
         addBtn.setOnClickListener(v -> {
             String defaultName = "文件夹 " + (folders.size() + 1);
+            java.util.Map<String, String> allExistingFolderMap = collectOtherDesktopFolderMap(folders, null);
+            Set<String> allExistingHiddenPkgs = collectOtherDesktopHiddenPkgs(folders, null);
             openAppPickerOverlay(act, p, "新建桌面文件夹 · 选择应用",
-                    Collections.emptyList(), 0, selected -> {
+                    Collections.emptyList(), 0, allExistingFolderMap, allExistingHiddenPkgs,
+                    Collections.emptySet(), true, selected -> {
                         if (selected.isEmpty()) return;
                         folders.add(new FlipFolderStore.FolderItem(
                                 "f_" + System.currentTimeMillis(), defaultName, 1, 1, -1, selected));
@@ -464,6 +508,35 @@ public final class FlipFolderManagerUI {
                     });
         });
         body.addView(addBtn, blp);
+    }
+
+    private static java.util.Map<String, String> collectOtherDesktopFolderMap(
+            List<FlipFolderStore.FolderItem> folders, String excludeFolderId) {
+        java.util.Map<String, String> map = new java.util.LinkedHashMap<>();
+        if (folders == null) return map;
+        for (FlipFolderStore.FolderItem item : folders) {
+            if (item == null) continue;
+            if (excludeFolderId != null && excludeFolderId.equals(item.id)) continue;
+            String fname = TextUtils.isEmpty(item.name) ? "其他文件夹" : item.name;
+            for (String pkg : item.packages) {
+                if (!TextUtils.isEmpty(pkg) && !map.containsKey(pkg)) {
+                    map.put(pkg, fname);
+                }
+            }
+        }
+        return map;
+    }
+
+    private static Set<String> collectOtherDesktopHiddenPkgs(
+            List<FlipFolderStore.FolderItem> folders, String excludeFolderId) {
+        Set<String> set = new LinkedHashSet<>();
+        if (folders == null) return set;
+        for (FlipFolderStore.FolderItem item : folders) {
+            if (item == null) continue;
+            if (excludeFolderId != null && excludeFolderId.equals(item.id)) continue;
+            set.addAll(item.hiddenFromDesktop);
+        }
+        return set;
     }
 
     private static View buildDesktopPreviewCard(Activity act, Palette p, FlipFolderStore.FolderItem f) {
@@ -588,12 +661,47 @@ public final class FlipFolderManagerUI {
     private static void openAppPickerOverlay(
             Activity act, Palette p, String title,
             List<String> initial, int maxLimit, AppsCallback cb) {
+        // 小部件文件夹选应用时：仍允许选择桌面文件夹里的应用，但标注其所在桌面文件夹名称，且隐藏已去重的桌面标记
+        List<FlipFolderStore.FolderItem> desktopFolders = FlipFolderStore.loadDesktopFolders(act);
+        java.util.Map<String, String> allDesktopMap = collectOtherDesktopFolderMap(desktopFolders, null);
+        Set<String> allDesktopHidden = collectOtherDesktopHiddenPkgs(desktopFolders, null);
+        openAppPickerOverlay(act, p, title, initial, maxLimit, allDesktopMap, allDesktopHidden,
+                Collections.emptySet(), false, cb);
+    }
+
+    private static void openAppPickerOverlay(
+            Activity act, Palette p, String title,
+            List<String> initial, int maxLimit,
+            java.util.Map<String, String> otherFolderMap,
+            Set<String> otherHiddenPkgs,
+            Set<String> currentFolderHiddenPkgs,
+            boolean excludeOtherFolders,
+            AppsCallback cb) {
         ViewGroup content = act.findViewById(android.R.id.content);
         if (content == null) return;
 
         List<AppEntry> allApps = queryLaunchableApps(act);
         final Set<String> chosen = new LinkedHashSet<>(initial);
-        final Set<String> outerDesktopPkgs = FlipFolderStore.loadOuterDesktopPackages(act);
+        final java.util.Map<String, String> otherMap = otherFolderMap != null
+                ? otherFolderMap : Collections.emptyMap();
+        final Set<String> curHidden = currentFolderHiddenPkgs != null
+                ? currentFolderHiddenPkgs : Collections.emptySet();
+        // 计算当前外屏桌面上「实际可见」的独立单图标集合（扣除所有文件夹已勾选隐藏的图标）
+        final Set<String> visibleOuterDesktopPkgs = new LinkedHashSet<>(FlipFolderStore.loadOuterDesktopPackages(act));
+        if (otherHiddenPkgs != null) {
+            visibleOuterDesktopPkgs.removeAll(otherHiddenPkgs);
+        }
+        visibleOuterDesktopPkgs.removeAll(curHidden);
+
+        int excludedCountTmp = 0;
+        if (excludeOtherFolders && !otherMap.isEmpty()) {
+            for (AppEntry e : allApps) {
+                if (!chosen.contains(e.pkg) && otherMap.containsKey(e.pkg)) {
+                    excludedCountTmp++;
+                }
+            }
+        }
+        final int excludedCount = excludedCountTmp;
 
         FrameLayout overlay = new FrameLayout(act);
         overlay.setBackgroundColor(p.bg);
@@ -671,18 +779,30 @@ public final class FlipFolderManagerUI {
         page.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        Runnable updateCountHint = () -> {
+            String base = maxLimit > 0
+                    ? "已选 " + chosen.size() + " / " + maxLimit + "（已勾选自动置顶）"
+                    : "已选 " + chosen.size() + " 个应用（已勾选自动置顶）";
+            if (excludedCount > 0) {
+                base += "\n已自动过滤其他文件夹中的 " + excludedCount + " 个应用（避免重复归类）";
+            }
+            countHint.setText(base);
+        };
+
         Runnable rebuildList = new Runnable() {
             @Override
             public void run() {
                 String q = searchEt.getText() != null
                         ? searchEt.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
-                countHint.setText(maxLimit > 0
-                        ? "已选 " + chosen.size() + " / " + maxLimit + "（已勾选自动置顶）"
-                        : "已选 " + chosen.size() + " 个应用（已勾选自动置顶）");
+                updateCountHint.run();
 
                 List<AppEntry> checkedApps = new ArrayList<>();
                 List<AppEntry> uncheckedApps = new ArrayList<>();
                 for (AppEntry e : allApps) {
+                    // 排除已在其他桌面文件夹中的应用（当前文件夹已选中的仍保留以便取消勾选）
+                    if (excludeOtherFolders && !chosen.contains(e.pkg) && otherMap.containsKey(e.pkg)) {
+                        continue;
+                    }
                     if (!TextUtils.isEmpty(q) && !e.lowerLabel.contains(q) && !e.lowerPkg.contains(q)) {
                         continue;
                     }
@@ -718,17 +838,43 @@ public final class FlipFolderManagerUI {
                     tlp.leftMargin = dp(act, 12);
 
                     TextView nameTv = new TextView(act);
-                    final boolean onDesktop = outerDesktopPkgs.contains(e.pkg);
-                    nameTv.setText(onDesktop ? e.label + "  [桌面已有此图标]" : e.label);
+                    final boolean onDesktop = visibleOuterDesktopPkgs.contains(e.pkg);
+                    final boolean hiddenHere = curHidden.contains(e.pkg);
+                    final String inOtherFolderName = otherMap.get(e.pkg);
+                    nameTv.setText(e.label);
                     nameTv.setTextColor(p.textPrimary);
                     nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
                     nameTv.setSingleLine(true);
                     nameTv.setEllipsize(TextUtils.TruncateAt.END);
                     texts.addView(nameTv);
 
+                    if (hiddenHere) {
+                        TextView badgeTv = new TextView(act);
+                        badgeTv.setText("已从桌面隐藏（仅在文件夹内显示）");
+                        badgeTv.setTextColor(0xFF2E9E5B);
+                        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        badgeTv.setSingleLine(true);
+                        texts.addView(badgeTv);
+                    } else if (onDesktop) {
+                        TextView badgeTv = new TextView(act);
+                        badgeTv.setText("桌面已有此图标");
+                        badgeTv.setTextColor(p.accent);
+                        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        badgeTv.setSingleLine(true);
+                        texts.addView(badgeTv);
+                    }
+                    if (!TextUtils.isEmpty(inOtherFolderName)) {
+                        TextView otherTv = new TextView(act);
+                        otherTv.setText("已在「" + inOtherFolderName + "」文件夹中");
+                        otherTv.setTextColor(0xFFE68A00);
+                        otherTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        otherTv.setSingleLine(true);
+                        texts.addView(otherTv);
+                    }
+
                     TextView pkgTv = new TextView(act);
-                    pkgTv.setText(onDesktop ? "桌面已有此图标（勾选后与单图标共存） · " + e.pkg : e.pkg);
-                    pkgTv.setTextColor(onDesktop ? p.accent : p.textSecondary);
+                    pkgTv.setText(e.pkg);
+                    pkgTv.setTextColor(p.textSecondary);
                     pkgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
                     pkgTv.setSingleLine(true);
                     pkgTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -752,14 +898,8 @@ public final class FlipFolderManagerUI {
                             }
                             chosen.add(e.pkg);
                             cbBox.setChecked(true);
-                            if (onDesktop) {
-                                Toast.makeText(act, "「" + e.label + "」桌面已有此图标（将与桌面单图标共存）",
-                                        Toast.LENGTH_SHORT).show();
-                            }
                         }
-                        countHint.setText(maxLimit > 0
-                                ? "已选 " + chosen.size() + " / " + maxLimit + "（已勾选自动置顶）"
-                                : "已选 " + chosen.size() + " 个应用（已勾选自动置顶）");
+                        updateCountHint.run();
                     });
                     card.addView(row);
                 }
@@ -776,6 +916,217 @@ public final class FlipFolderManagerUI {
         });
 
         rebuildList.run();
+
+        overlay.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(overlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.requestFocus();
+    }
+
+    // ==================== 3.5. 可选从桌面去掉文件夹内已有图标子页 ====================
+
+    private static void openHideDesktopIconsOverlay(
+            Activity act, Palette p, FlipFolderStore.FolderItem folder,
+            java.util.Map<String, String> otherFolderMap, Set<String> otherHiddenPkgs, AppsCallback cb) {
+        ViewGroup content = act.findViewById(android.R.id.content);
+        if (content == null || folder == null) return;
+
+        final Set<String> hidden = new LinkedHashSet<>(folder.hiddenFromDesktop);
+        final Set<String> rawOuterDesktopPkgs = new LinkedHashSet<>(FlipFolderStore.loadOuterDesktopPackages(act));
+        if (otherHiddenPkgs != null) {
+            rawOuterDesktopPkgs.removeAll(otherHiddenPkgs);
+        }
+        final java.util.Map<String, String> otherMap = otherFolderMap != null
+                ? otherFolderMap : Collections.emptyMap();
+        // 过滤仅属于其他文件夹的重复项，同时统计被排除的数量用于顶部提示
+        final List<String> displayPkgs = new ArrayList<>();
+        int excludedOtherCntTmp = 0;
+        for (String pkg : folder.packages) {
+            if (!otherMap.containsKey(pkg) || hidden.contains(pkg)) {
+                displayPkgs.add(pkg);
+            } else {
+                excludedOtherCntTmp++;
+            }
+        }
+        final int excludedOtherCnt = excludedOtherCntTmp;
+
+        FrameLayout overlay = new FrameLayout(act);
+        overlay.setBackgroundColor(p.bg);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+        overlay.setFocusableInTouchMode(true);
+        overlay.setElevation(dp(act, 40));
+
+        LinearLayout page = new LinearLayout(act);
+        page.setOrientation(LinearLayout.VERTICAL);
+        applySystemBarInsets(act, page);
+
+        final Object[] backHandle = new Object[1];
+        Runnable dismiss = () -> {
+            unregisterBackCallback(act, backHandle[0]);
+            backHandle[0] = null;
+            if (overlay.getParent() instanceof ViewGroup) {
+                ((ViewGroup) overlay.getParent()).removeView(overlay);
+            }
+        };
+        backHandle[0] = registerBackCallback(act, dismiss);
+        overlay.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                dismiss.run();
+                return true;
+            }
+            return false;
+        });
+
+        LinearLayout topBar = (LinearLayout) buildTopBar(act, p, "从桌面隐藏「" + folder.name + "」图标", dismiss);
+        TextView saveBtn = new TextView(act);
+        saveBtn.setText("保存");
+        saveBtn.setTextColor(p.accent);
+        saveBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        saveBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        saveBtn.setPadding(dp(act, 12), dp(act, 6), dp(act, 4), dp(act, 6));
+        saveBtn.setOnClickListener(v -> {
+            dismiss.run();
+            cb.onDone(new ArrayList<>(hidden));
+        });
+        topBar.addView(saveBtn);
+        page.addView(topBar);
+
+        // 顶部快捷操作栏（全选桌面已有 / 全部取消）
+        LinearLayout quickBar = new LinearLayout(act);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        quickBar.setGravity(Gravity.CENTER_VERTICAL);
+        quickBar.setPadding(dp(act, 16), dp(act, 4), dp(act, 16), dp(act, 10));
+
+        TextView hintTv = new TextView(act);
+        hintTv.setTextColor(p.textSecondary);
+        hintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        quickBar.addView(hintTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout listBox = new LinearLayout(act);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(dp(act, 16), 0, dp(act, 16), dp(act, 24));
+        scroll.addView(listBox);
+
+        Runnable updateHideHint = () -> {
+            String msg = "勾选后从外屏桌面隐藏独立图标（已选 " + hidden.size() + " / " + displayPkgs.size() + "）";
+            if (excludedOtherCnt > 0) {
+                msg += "\n已自动排除其他文件夹中的 " + excludedOtherCnt + " 个应用";
+            }
+            hintTv.setText(msg);
+        };
+
+        Runnable rebuild = new Runnable() {
+            @Override
+            public void run() {
+                updateHideHint.run();
+                listBox.removeAllViews();
+                LinearLayout card = makeCard(act, p);
+                for (int i = 0; i < displayPkgs.size(); i++) {
+                    String pkg = displayPkgs.get(i);
+                    if (i > 0) card.addView(makeDivider(act, p));
+                    LinearLayout row = new LinearLayout(act);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(dp(act, 14), dp(act, 10), dp(act, 14), dp(act, 10));
+
+                    ImageView iv = new ImageView(act);
+                    Drawable icon = FlipFolderStore.loadAppIcon(act, pkg);
+                    if (icon != null) iv.setImageDrawable(icon);
+                    row.addView(iv, new LinearLayout.LayoutParams(dp(act, 36), dp(act, 36)));
+
+                    LinearLayout texts = new LinearLayout(act);
+                    texts.setOrientation(LinearLayout.VERTICAL);
+                    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    tlp.leftMargin = dp(act, 12);
+
+                    String label = FlipFolderStore.loadAppLabel(act, pkg);
+                    final boolean existsInDesktopDb = rawOuterDesktopPkgs.contains(pkg);
+                    final String inOtherFolderName = otherMap.get(pkg);
+
+                    TextView nameTv = new TextView(act);
+                    nameTv.setText(label);
+                    nameTv.setTextColor(p.textPrimary);
+                    nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    nameTv.setSingleLine(true);
+                    nameTv.setEllipsize(TextUtils.TruncateAt.END);
+                    texts.addView(nameTv);
+
+                    TextView statusTv = new TextView(act);
+                    statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    statusTv.setSingleLine(true);
+                    Runnable refreshStatus = () -> {
+                        if (hidden.contains(pkg)) {
+                            statusTv.setText("已从桌面隐藏（取消勾选可恢复独立图标）");
+                            statusTv.setTextColor(0xFF2E9E5B);
+                        } else if (existsInDesktopDb) {
+                            statusTv.setText("桌面已有此独立图标");
+                            statusTv.setTextColor(p.accent);
+                        } else {
+                            statusTv.setText("当前桌面无独立图标");
+                            statusTv.setTextColor(p.textSecondary);
+                        }
+                    };
+                    refreshStatus.run();
+                    texts.addView(statusTv);
+
+                    if (!TextUtils.isEmpty(inOtherFolderName)) {
+                        TextView otherTv = new TextView(act);
+                        otherTv.setText("同时也在「" + inOtherFolderName + "」文件夹中");
+                        otherTv.setTextColor(0xFFE68A00);
+                        otherTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                        otherTv.setSingleLine(true);
+                        texts.addView(otherTv);
+                    }
+
+                    TextView pkgTv = new TextView(act);
+                    pkgTv.setText(pkg);
+                    pkgTv.setTextColor(p.textSecondary);
+                    pkgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                    pkgTv.setSingleLine(true);
+                    pkgTv.setEllipsize(TextUtils.TruncateAt.END);
+                    texts.addView(pkgTv);
+                    row.addView(texts, tlp);
+
+                    CheckBox cbBox = new CheckBox(act);
+                    cbBox.setChecked(hidden.contains(pkg));
+                    cbBox.setClickable(false);
+                    cbBox.setFocusable(false);
+                    row.addView(cbBox);
+
+                    row.setOnClickListener(v -> {
+                        if (hidden.contains(pkg)) {
+                            hidden.remove(pkg);
+                            cbBox.setChecked(false);
+                        } else {
+                            hidden.add(pkg);
+                            cbBox.setChecked(true);
+                        }
+                        refreshStatus.run();
+                        updateHideHint.run();
+                    });
+                    card.addView(row);
+                }
+                listBox.addView(card);
+            }
+        };
+
+        quickBar.addView(makeOrderBtn(act, p, "全选", v -> {
+            hidden.addAll(displayPkgs);
+            rebuild.run();
+        }));
+        quickBar.addView(makeOrderBtn(act, p, "清空", v -> {
+            hidden.clear();
+            rebuild.run();
+        }));
+
+        page.addView(quickBar);
+        page.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        rebuild.run();
 
         overlay.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));

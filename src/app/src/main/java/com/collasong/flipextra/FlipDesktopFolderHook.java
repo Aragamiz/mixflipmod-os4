@@ -60,7 +60,9 @@ public final class FlipDesktopFolderHook {
     private static final String CLS_COMPONENT_KEY = "com.miui.fliphome.shortcut.ComponentKey";
 
     private static final int LARGE_FOLDER_VIEW_ID = 0x5F4C4656;
+    private static final int LARGE_FOLDER_BOX_ID = 0x5F4C4642;
     private static final int RESIZE_OVERLAY_ID = 0x5F52535A;
+    private static final int SIDE_MENU_OVERLAY_ID = 0x5F534D4E;
 
     private static WeakReference<Object> sAdapterRef;
     private static WeakReference<View> sActiveResizeBackdropRef;
@@ -69,6 +71,7 @@ public final class FlipDesktopFolderHook {
     private static volatile boolean sIsWhiteMode = true;
     private static volatile boolean sReceiverRegistered = false;
     private static volatile boolean sSpanHooked = false;
+    private static volatile boolean sDragFoldersDirty = false;
 
     private FlipDesktopFolderHook() {
     }
@@ -81,7 +84,31 @@ public final class FlipDesktopFolderHook {
         hookAdapter(cl);
         hookLauncherAppItem(cl);
         hookViewHolder(cl);
-        XposedCompat.log("FlipExtra/DesktopFolder: armed 3-column outer desktop folder hooks (full sizes + resize handle + auto-reposition)");
+        hookEagerReceiver(cl);
+        XposedCompat.log("FlipExtra/DesktopFolder: armed 3-column outer desktop folder hooks (v1.5.2 base + hide-desktop reload)");
+    }
+
+    /** 进程启动即刻注册广播接收器，避免未点亮外屏前在 FlipMod 添加/修改文件夹时漏收广播 */
+    private static void hookEagerReceiver(ClassLoader cl) {
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Object app = atCls.getMethod("currentApplication").invoke(null);
+            if (app instanceof Context) {
+                ensureReceiver((Context) app);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedCompat.hookAllMethods(android.app.Application.class, "onCreate", new XposedCompat.SimpleCallback() {
+                @Override
+                public void after(XposedCompat.HookParam param) {
+                    if (param.thisObject instanceof Context) {
+                        ensureReceiver((Context) param.thisObject);
+                    }
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void ensureReceiver(Context ctx) {
@@ -95,16 +122,24 @@ public final class FlipDesktopFolderHook {
                 if (appCtx == null) appCtx = ctx;
                 IntentFilter filter = new IntentFilter(FlipFolderStore.ACTION_FOLDERS_CHANGED);
                 filter.addAction(FlipFolderStore.ACTION_REQUEST_OUTER_PKGS);
+                filter.addAction(Intent.ACTION_USER_UNLOCKED);
                 BroadcastReceiver rx = new BroadcastReceiver() {
                     @Override
                     public void onReceive(Context context, Intent intent) {
                         if (intent == null) return;
-                        if (FlipFolderStore.ACTION_REQUEST_OUTER_PKGS.equals(intent.getAction())) {
+                        String act = intent.getAction();
+                        if (Intent.ACTION_USER_UNLOCKED.equals(act)) {
+                            if (FlipFolderStore.consumeNeedsUnlockReload(context)) {
+                                new Handler(Looper.getMainLooper()).post(FlipDesktopFolderHook::reloadDesktopApps);
+                            }
+                            return;
+                        }
+                        if (FlipFolderStore.ACTION_REQUEST_OUTER_PKGS.equals(act)) {
                             reportCurrentStandaloneApps(context);
                             return;
                         }
                         FlipFolderStore.updateCacheFromBroadcast(context, intent);
-                        new Handler(Looper.getMainLooper()).post(FlipDesktopFolderHook::refreshAdapter);
+                        new Handler(Looper.getMainLooper()).post(FlipDesktopFolderHook::reloadDesktopApps);
                     }
                 };
                 if (Build.VERSION.SDK_INT >= 33) {
@@ -139,9 +174,22 @@ public final class FlipDesktopFolderHook {
                     List<Object> raw = (List<Object>) param.args[0];
                     sLastRawShortcutList = new ArrayList<>(raw);
                     if (ctx == null) return;
+                    FlipFolderStore.syncDesktopFoldersFromRemoteIfNewer(ctx);
                     List<FlipFolderStore.FolderItem> folders = FlipFolderStore.loadDesktopFolders(ctx);
                     if (folders.isEmpty()) return;
                     param.args[0] = foldShortcuts(cl, ctx, raw, folders);
+                }
+            });
+
+            // 1b. onActivityResume：每次回到外屏检查 Direct Boot 解锁重载 & RemotePrefs 时间戳更新
+            XposedCompat.hookAllMethods(adapterCls, "onActivityResume", new XposedCompat.SimpleCallback() {
+                @Override
+                public void after(XposedCompat.HookParam param) {
+                    Context ctx = getAdapterContext(param.thisObject);
+                    if (ctx != null && (FlipFolderStore.consumeNeedsUnlockReload(ctx)
+                            || FlipFolderStore.syncDesktopFoldersFromRemoteIfNewer(ctx))) {
+                        new Handler(Looper.getMainLooper()).post(FlipDesktopFolderHook::reloadDesktopApps);
+                    }
                 }
             });
 
@@ -181,48 +229,17 @@ public final class FlipDesktopFolderHook {
                         String srcPkg = (String) XposedCompat.callMethod(srcInfo, "getPackageName");
                         boolean srcIsFolder = FlipFolderStore.isVirtualFolderPkg(srcPkg);
 
-                        // 计算移动前真实应用索引（跳过虚拟文件夹，避免传入 LauncherModel 越界崩溃）
-                        int realFrom = countRealAppsBefore(items, headerOffset, from);
-                        int realTotal = countRealAppsBefore(items, headerOffset, items.size() - 1);
-
                         items.remove(from);
                         items.add(to, srcInfo);
                         XposedCompat.callMethod(adapter, "notifyItemMoved", from, to);
 
-                        if (!srcIsFolder && realTotal > 0) {
-                            int realTo = countRealAppsBefore(items, headerOffset, to);
-                            realFrom = Math.max(0, Math.min(realTotal - 1, realFrom));
-                            realTo = Math.max(0, Math.min(realTotal - 1, realTo));
-                            Object presenter = XposedCompat.getField(adapter, "mAppPresenter");
-                            if (presenter != null && realFrom != realTo) {
-                                XposedCompat.callMethod(presenter, "updateAppIndex", realFrom, realTo, srcInfo);
-                            }
+                        if (!srcIsFolder) {
+                            syncMoveToRawAndPresenter(adapter, items, headerOffset, to, srcInfo, srcPkg);
                         }
 
-                        Context ctx = getAdapterContext(adapter);
-                        if (ctx != null) {
-                            List<FlipFolderStore.FolderItem> folders = FlipFolderStore.loadDesktopFolders(ctx);
-                            boolean dirty = false;
-                            for (int i = headerOffset; i < items.size() - 1; i++) {
-                                String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
-                                if (FlipFolderStore.isVirtualFolderPkg(p)) {
-                                    String fid = FlipFolderStore.folderIdFromPkg(p);
-                                    for (FlipFolderStore.FolderItem f : folders) {
-                                        if (f.id.equals(fid) && f.anchorIndex != (i - headerOffset)) {
-                                            f.anchorIndex = i - headerOffset;
-                                            dirty = true;
-                                        }
-                                    }
-                                }
-                            }
-                            if (dirty) {
-                                FlipFolderStore.saveDesktopFolders(ctx, folders);
-                                Object rvObj = XposedCompat.getField(adapter, "mRecycleview");
-                                if (rvObj instanceof View) {
-                                    ((View) rvObj).postDelayed(FlipDesktopFolderHook::invalidateSpanCacheAndRefresh, 220);
-                                }
-                            }
-                        }
+                        // 拖拽中绝不触发 notifyDataSetChanged()，避免 220ms 后强刷打断 ItemTouchHelper 导致拖动失焦！
+                        // 等松手（onItemClear / clearView）后再一次性保存 anchorIndex 并重算补位
+                        sDragFoldersDirty = true;
                         param.setResult(null);
                     } catch (Throwable t) {
                         Log.w(TAG, "onItemMove folder hook failed", t);
@@ -230,11 +247,56 @@ public final class FlipDesktopFolderHook {
                 }
             });
 
-            // 4. onItemSelect / onItemClear：ItemTouchHelper 开始拖拽任意图标时立刻收起缩放框，防止缩放框滞留屏幕
+            // 4. onItemSelect / onItemClear：开始拖拽收起缩放框；松手后一次性保存文件夹位置并重算跨列补位（彻底解决拖动失焦）
             XposedCompat.hookAllMethods(adapterCls, "onItemSelect", new XposedCompat.SimpleCallback() {
                 @Override
                 public void before(XposedCompat.HookParam param) {
                     dismissResizeOverlay();
+                }
+            });
+
+            XposedCompat.hookAllMethods(adapterCls, "onItemClear", new XposedCompat.SimpleCallback() {
+                @Override
+                public void after(XposedCompat.HookParam param) {
+                    finishDragAndRefresh(param.thisObject);
+                }
+            });
+
+            // 兜底：FlipLauncherItemTouchCallback.clearView 在 isComputingLayout 时会跳过 onItemClear，此处补兜底
+            try {
+                Class<?> cbCls = cl.loadClass("com.miui.fliphome.adapter.FlipLauncherItemTouchCallback");
+                XposedCompat.hookAllMethods(cbCls, "clearView", new XposedCompat.SimpleCallback() {
+                    @Override
+                    public void after(XposedCompat.HookParam param) {
+                        Object adapter = sAdapterRef != null ? sAdapterRef.get() : null;
+                        if (adapter != null && sDragFoldersDirty) {
+                            new Handler(Looper.getMainLooper()).post(() -> finishDragAndRefresh(adapter));
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            // 5. onDeleteAppItem：同步从 sLastRawShortcutList 移除并触发布局重算，删除图标后自动补齐空位
+            XposedCompat.hookAllMethods(adapterCls, "onDeleteAppItem", new XposedCompat.SimpleCallback() {
+                @Override
+                public void after(XposedCompat.HookParam param) {
+                    if (param.args.length >= 2 && param.args[1] != null && sLastRawShortcutList != null) {
+                        String delPkg = (String) XposedCompat.callMethod(param.args[1], "getPackageName");
+                        if (!TextUtils.isEmpty(delPkg)) {
+                            for (int i = sLastRawShortcutList.size() - 1; i >= 0; i--) {
+                                String p = (String) XposedCompat.callMethod(sLastRawShortcutList.get(i), "getPackageName");
+                                if (delPkg.equals(p)) {
+                                    sLastRawShortcutList.remove(i);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Object rvObj = XposedCompat.getField(param.thisObject, "mRecycleview");
+                    if (rvObj instanceof View) {
+                        ((View) rvObj).postDelayed(FlipDesktopFolderHook::invalidateSpanCacheAndRefresh, 180);
+                    }
                 }
             });
         } catch (Throwable t) {
@@ -242,15 +304,96 @@ public final class FlipDesktopFolderHook {
         }
     }
 
-    private static int countRealAppsBefore(List<Object> items, int startIdx, int endExclusive) {
-        int count = 0;
-        for (int i = startIdx; i < endExclusive && i < items.size(); i++) {
+    private static void finishDragAndRefresh(Object adapter) {
+        if (!sDragFoldersDirty || adapter == null) return;
+        sDragFoldersDirty = false;
+        try {
+            @SuppressWarnings("unchecked")
+            List<Object> items = (List<Object>) XposedCompat.getField(adapter, "mAppItems");
+            Context ctx = getAdapterContext(adapter);
+            if (items == null || ctx == null) return;
+            int headerOffset = XposedCompat.getIntField(adapter, "headerOffset", 1);
+            List<FlipFolderStore.FolderItem> folders = FlipFolderStore.loadDesktopFolders(ctx);
+            boolean dirty = false;
+            for (int i = headerOffset; i < items.size() - 1; i++) {
+                String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
+                if (FlipFolderStore.isVirtualFolderPkg(p)) {
+                    String fid = FlipFolderStore.folderIdFromPkg(p);
+                    for (FlipFolderStore.FolderItem f : folders) {
+                        if (f.id.equals(fid) && f.anchorIndex != (i - headerOffset)) {
+                            f.anchorIndex = i - headerOffset;
+                            dirty = true;
+                        }
+                    }
+                }
+            }
+            if (dirty) {
+                FlipFolderStore.saveDesktopFolders(ctx, folders);
+                Object rvObj = XposedCompat.getField(adapter, "mRecycleview");
+                if (rvObj instanceof View) {
+                    ((View) rvObj).post(FlipDesktopFolderHook::invalidateSpanCacheAndRefresh);
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "finishDragAndRefresh failed", t);
+        }
+    }
+
+    private static void syncMoveToRawAndPresenter(
+            Object adapter, List<Object> items, int headerOffset, int to, Object srcInfo, String srcPkg) {
+        if (TextUtils.isEmpty(srcPkg) || sLastRawShortcutList == null || sLastRawShortcutList.isEmpty()) {
+            return;
+        }
+        int rawFrom = indexOfPkgInList(sLastRawShortcutList, srcPkg);
+        if (rawFrom < 0) return;
+        Object removed = sLastRawShortcutList.remove(rawFrom);
+
+        String prevVisibleRealPkg = null;
+        for (int i = to - 1; i >= headerOffset; i--) {
             String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
-            if (!FlipFolderStore.isVirtualFolderPkg(p)) {
-                count++;
+            if (!TextUtils.isEmpty(p) && !FlipFolderStore.isVirtualFolderPkg(p)) {
+                prevVisibleRealPkg = p;
+                break;
             }
         }
-        return count;
+        int rawTo;
+        if (prevVisibleRealPkg != null) {
+            int prevIdx = indexOfPkgInList(sLastRawShortcutList, prevVisibleRealPkg);
+            rawTo = prevIdx >= 0 ? (prevIdx + 1) : sLastRawShortcutList.size();
+        } else {
+            String nextVisibleRealPkg = null;
+            for (int i = to + 1; i < items.size() - 1; i++) {
+                String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
+                if (!TextUtils.isEmpty(p) && !FlipFolderStore.isVirtualFolderPkg(p)) {
+                    nextVisibleRealPkg = p;
+                    break;
+                }
+            }
+            if (nextVisibleRealPkg != null) {
+                int nextIdx = indexOfPkgInList(sLastRawShortcutList, nextVisibleRealPkg);
+                rawTo = nextIdx >= 0 ? nextIdx : 0;
+            } else {
+                rawTo = 0;
+            }
+        }
+        rawTo = Math.max(0, Math.min(sLastRawShortcutList.size(), rawTo));
+        sLastRawShortcutList.add(rawTo, removed);
+
+        if (rawFrom != rawTo) {
+            Object presenter = XposedCompat.getField(adapter, "mAppPresenter");
+            if (presenter != null) {
+                XposedCompat.callMethod(presenter, "updateAppIndex", rawFrom, rawTo, srcInfo);
+            }
+        }
+    }
+
+    private static int indexOfPkgInList(List<Object> list, String pkg) {
+        if (list == null || TextUtils.isEmpty(pkg)) return -1;
+        for (int i = 0; i < list.size(); i++) {
+            String p = (String) XposedCompat.callMethod(list.get(i), "getPackageName");
+            if (pkg.equals(p)) return i;
+        }
+        return -1;
     }
 
     private static void dismissResizeOverlay() {
@@ -498,7 +641,7 @@ public final class FlipDesktopFolderHook {
             LinearLayout leftCol = new LinearLayout(ctx);
             leftCol.setOrientation(LinearLayout.VERTICAL);
             leftCol.setGravity(Gravity.CENTER_HORIZONTAL);
-            box.setId(View.NO_ID);
+            box.setId(LARGE_FOLDER_BOX_ID);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, targetCardH);
             blp.leftMargin = dp(ctx, 4);
@@ -591,6 +734,11 @@ public final class FlipDesktopFolderHook {
                                 }
                             } else {
                                 sCell.setOnClickListener(v -> FlipFolderStore.launchApp(ctx, sPkg));
+                                sCell.setOnLongClickListener(v -> {
+                                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                                    showSideAppActionMenu(v, sc, sPkg, sLabel, folder);
+                                    return true;
+                                });
                             }
                         }
                     }
@@ -703,7 +851,11 @@ public final class FlipDesktopFolderHook {
                         FlipFolderStore.FolderItem folder = findFolderByPkg(v.getContext(), pkg);
                         if (folder != null) {
                             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            showResizeOverlay(v, getAdapterRecyclerView(), folder);
+                            // 组合行（如 2×2 + 右侧补位图标）时严格锚定左侧文件夹卡片本体，避免缩放框包住旁边图标
+                            View target = v.findViewById(LARGE_FOLDER_BOX_ID);
+                            if (target == null) target = v.findViewById(LARGE_FOLDER_VIEW_ID);
+                            if (target == null) target = v;
+                            showResizeOverlay(target, getAdapterRecyclerView(), folder);
                         }
                     }
                     param.setResult(true);
@@ -904,10 +1056,217 @@ public final class FlipDesktopFolderHook {
         sActiveResizeBackdropRef = new WeakReference<>(backdrop);
     }
 
+    /**
+     * 长按多行大文件夹侧边补位图标时的快捷菜单（避免误触打开，可直接移出侧边、从桌面移除或查看应用信息）
+     */
+    private static void showSideAppActionMenu(
+            View anchor, Object shortcutInfo, String pkg, String label, FlipFolderStore.FolderItem folder) {
+        if (anchor == null || TextUtils.isEmpty(pkg)) return;
+        View rootView = anchor.getRootView();
+        if (!(rootView instanceof ViewGroup)) return;
+        ViewGroup host = (ViewGroup) rootView;
+        Context ctx = anchor.getContext();
+
+        View old = host.findViewById(SIDE_MENU_OVERLAY_ID);
+        if (old != null) host.removeView(old);
+
+        FrameLayout backdrop = new FrameLayout(ctx);
+        backdrop.setId(SIDE_MENU_OVERLAY_ID);
+        backdrop.setBackgroundColor(0x28000000);
+        backdrop.setClickable(true);
+        backdrop.setElevation(250f);
+
+        Runnable closeMenu = () -> host.post(() -> {
+            if (backdrop.getParent() instanceof ViewGroup) {
+                ((ViewGroup) backdrop.getParent()).removeView(backdrop);
+            }
+        });
+        backdrop.setOnClickListener(v -> closeMenu.run());
+
+        LinearLayout menu = new LinearLayout(ctx);
+        menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setPadding(dp(ctx, 6), dp(ctx, 6), dp(ctx, 6), dp(ctx, 6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(ctx, 18));
+        bg.setColor(sIsWhiteMode ? 0xF226282E : 0xF5FFFFFF);
+        bg.setStroke(dp(ctx, 1), sIsWhiteMode ? 0x26FFFFFF : 0x1A000000);
+        menu.setBackground(bg);
+        menu.setElevation(dp(ctx, 8));
+
+        int primaryTxt = sIsWhiteMode ? 0xFFF2F2F7 : 0xFF1A1A1A;
+        int dangerTxt = 0xFFFF5252;
+        int divColor = sIsWhiteMode ? 0x1FFFFFFF : 0x14000000;
+
+        // 1. 移到文件夹下方一行（就在眼前立刻解绑成独立可拖图标，不再扔到最底部）
+        menu.addView(buildSideMenuItem(ctx, "移到下方一行（解绑）", primaryTxt, v -> {
+            closeMenu.run();
+            ejectSideAppFromFolder(ctx, shortcutInfo, pkg, folder);
+        }));
+        menu.addView(buildSideMenuDivider(ctx, divColor));
+
+        // 2. 移除（与原生外屏桌面「移除」一致）
+        menu.addView(buildSideMenuItem(ctx, "从桌面移除", dangerTxt, v -> {
+            closeMenu.run();
+            removeSideAppFromDesktop(shortcutInfo, pkg);
+        }));
+        menu.addView(buildSideMenuDivider(ctx, divColor));
+
+        // 3. 应用信息
+        menu.addView(buildSideMenuItem(ctx, "应用信息", primaryTxt, v -> {
+            closeMenu.run();
+            try {
+                Intent intent = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + pkg));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(intent);
+            } catch (Throwable ignored) {
+            }
+        }));
+
+        int[] hostLoc = new int[2];
+        int[] anchorLoc = new int[2];
+        host.getLocationInWindow(hostLoc);
+        anchor.getLocationInWindow(anchorLoc);
+
+        int menuW = dp(ctx, 172);
+        int estH = dp(ctx, 144);
+        int left = (anchorLoc[0] - hostLoc[0]) + anchor.getWidth() / 2 - menuW / 2;
+        int top = (anchorLoc[1] - hostLoc[1]) - estH - dp(ctx, 6);
+        if (top < dp(ctx, 32)) {
+            top = (anchorLoc[1] - hostLoc[1]) + anchor.getHeight() + dp(ctx, 6);
+        }
+        int safeRight = host.getWidth() - dp(ctx, 8);
+        View rv = getAdapterRecyclerView();
+        if (rv != null && rv.getWidth() > dp(ctx, 160)) {
+            int[] rvLoc = new int[2];
+            rv.getLocationInWindow(rvLoc);
+            safeRight = Math.min(safeRight, rvLoc[0] - hostLoc[0] + rv.getWidth() - dp(ctx, 4));
+        }
+        left = Math.max(dp(ctx, 8), Math.min(safeRight - menuW, left));
+        top = Math.max(dp(ctx, 28), Math.min(host.getHeight() - estH - dp(ctx, 12), top));
+
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
+                menuW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+        mlp.leftMargin = left;
+        mlp.topMargin = top;
+        backdrop.addView(menu, mlp);
+
+        host.addView(backdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private static TextView buildSideMenuItem(Context ctx, String text, int color, View.OnClickListener l) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(color);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tv.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        tv.setPadding(dp(ctx, 12), dp(ctx, 11), dp(ctx, 12), dp(ctx, 11));
+        tv.setOnClickListener(l);
+        return tv;
+    }
+
+    private static View buildSideMenuDivider(Context ctx, int color) {
+        View d = new View(ctx);
+        d.setBackgroundColor(color);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+        lp.leftMargin = dp(ctx, 10);
+        lp.rightMargin = dp(ctx, 10);
+        d.setLayoutParams(lp);
+        return d;
+    }
+
+    /**
+     * 将被吸到多行文件夹侧边的应用精准移到该文件夹正下方一行第 1 格（立刻解绑为独立可拖图标，无需翻到底部）
+     */
+    private static void ejectSideAppFromFolder(
+            Context ctx, Object sc, String pkg, FlipFolderStore.FolderItem folder) {
+        Object adapter = sAdapterRef != null ? sAdapterRef.get() : null;
+        if (adapter == null || sLastRawShortcutList == null || sc == null || folder == null) return;
+        int rawFrom = indexOfPkgInList(sLastRawShortcutList, pkg);
+        if (rawFrom < 0) return;
+
+        @SuppressWarnings("unchecked")
+        List<Object> items = (List<Object>) XposedCompat.getField(adapter, "mAppItems");
+        int headerOffset = XposedCompat.getIntField(adapter, "headerOffset", 1);
+        String folderPkg = FlipFolderStore.pkgFromFolderId(folder.id);
+
+        // 找到当前文件夹在 mAppItems 中的位置，以及紧跟在文件夹下方一行的第 1 个独立真实应用
+        int folderPos = -1;
+        String nextRealBelowPkg = null;
+        String prevRealAbovePkg = null;
+        if (items != null) {
+            for (int i = headerOffset; i < items.size() - 1; i++) {
+                String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
+                if (folderPkg.equals(p)) {
+                    folderPos = i;
+                    break;
+                }
+            }
+            if (folderPos >= 0) {
+                for (int i = folderPos + 1; i < items.size() - 1; i++) {
+                    String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
+                    if (!TextUtils.isEmpty(p) && !FlipFolderStore.isVirtualFolderPkg(p)) {
+                        nextRealBelowPkg = p;
+                        break;
+                    }
+                }
+                for (int i = folderPos - 1; i >= headerOffset; i--) {
+                    String p = (String) XposedCompat.callMethod(items.get(i), "getPackageName");
+                    if (!TextUtils.isEmpty(p) && !FlipFolderStore.isVirtualFolderPkg(p)) {
+                        prevRealAbovePkg = p;
+                        break;
+                    }
+                }
+            }
+        }
+
+        Object obj = sLastRawShortcutList.remove(rawFrom);
+        int rawTo;
+        if (nextRealBelowPkg != null) {
+            // 放到「下方第 1 个应用」之后：该应用补入侧边空出的 1 格，被解绑图标正好落到文件夹下方一行第 1 格！
+            int nextIdx = indexOfPkgInList(sLastRawShortcutList, nextRealBelowPkg);
+            rawTo = nextIdx >= 0 ? (nextIdx + 1) : sLastRawShortcutList.size();
+        } else if (prevRealAbovePkg != null) {
+            // 若文件夹已在最末尾无下方应用，则移到文件夹上方相邻位置
+            int prevIdx = indexOfPkgInList(sLastRawShortcutList, prevRealAbovePkg);
+            rawTo = prevIdx >= 0 ? prevIdx : 0;
+        } else {
+            rawTo = 0;
+        }
+        rawTo = Math.max(0, Math.min(sLastRawShortcutList.size(), rawTo));
+        sLastRawShortcutList.add(rawTo, obj);
+
+        Object presenter = XposedCompat.getField(adapter, "mAppPresenter");
+        if (presenter != null && rawFrom != rawTo) {
+            XposedCompat.callMethod(presenter, "updateAppIndex", rawFrom, rawTo, sc);
+        }
+        invalidateSpanCacheAndRefresh();
+    }
+
+    /** 直接调用原生 mAppPresenter.removeApp 从外屏桌面移除侧边图标 */
+    private static void removeSideAppFromDesktop(Object sc, String pkg) {
+        Object adapter = sAdapterRef != null ? sAdapterRef.get() : null;
+        if (adapter == null || sc == null) return;
+        Object presenter = XposedCompat.getField(adapter, "mAppPresenter");
+        if (presenter != null) {
+            XposedCompat.callMethod(presenter, "removeApp", sc);
+        }
+        if (sLastRawShortcutList != null && !TextUtils.isEmpty(pkg)) {
+            for (int i = sLastRawShortcutList.size() - 1; i >= 0; i--) {
+                String p = (String) XposedCompat.callMethod(sLastRawShortcutList.get(i), "getPackageName");
+                if (pkg.equals(p)) {
+                    sLastRawShortcutList.remove(i);
+                    break;
+                }
+            }
+        }
+        invalidateSpanCacheAndRefresh();
+    }
+
     private static List<Object> foldShortcuts(
             ClassLoader cl, Context ctx, List<Object> raw, List<FlipFolderStore.FolderItem> folders) {
-        // 支持桌面单图标与文件夹内图标共存：保留全部原始单图标，并上报当前桌面独立应用列表给 FlipMod 编辑页提示
-        List<Object> baseList = new ArrayList<>(raw);
+        // 先上报完整外屏原始单图标列表给 FlipMod 编辑页（用于「桌面已有此图标」与「去重」勾选）
         Set<String> standalonePkgs = new HashSet<>();
         for (Object sc : raw) {
             String pkg = (String) XposedCompat.callMethod(sc, "getPackageName");
@@ -916,6 +1275,22 @@ public final class FlipDesktopFolderHook {
             }
         }
         FlipFolderStore.reportOuterDesktopPackages(ctx, standalonePkgs);
+
+        // 收集各文件夹勾选了「从桌面去掉」的重复图标包名，其余默认与桌面单图标共存
+        Set<String> hiddenFromDesktop = new HashSet<>();
+        for (FlipFolderStore.FolderItem f : folders) {
+            if (f != null && f.hiddenFromDesktop != null) {
+                hiddenFromDesktop.addAll(f.hiddenFromDesktop);
+            }
+        }
+        List<Object> baseList = new ArrayList<>(raw.size());
+        for (Object sc : raw) {
+            String pkg = (String) XposedCompat.callMethod(sc, "getPackageName");
+            if (!TextUtils.isEmpty(pkg) && hiddenFromDesktop.contains(pkg)) {
+                continue;
+            }
+            baseList.add(sc);
+        }
 
         sSideFillerApps.clear();
 
@@ -935,9 +1310,10 @@ public final class FlipDesktopFolderHook {
             if (idx < 0) idx = 0;
             if (idx > baseList.size()) idx = baseList.size();
 
-            // 全自动补位：只要大文件夹会产生行尾或侧边空位，自动用周边图标（含 1×1 小文件夹）填满
+            // 全自动补位：横向行尾始终自动对齐；多行侧边补位遵循「侧边自动补位」开关
             if (f.isLarge()) {
-                boolean needsSideFill = (f.colSpan < 3 && f.rowSpan > 1);
+                boolean sideFillOn = FlipFolderStore.isSideAutoFillEnabled(ctx);
+                boolean needsSideFill = sideFillOn && (f.colSpan < 3 && f.rowSpan > 1);
                 int effectiveColSpan = needsSideFill ? 3 : f.colSpan;
 
                 int colCursor = 0;
@@ -1008,8 +1384,47 @@ public final class FlipDesktopFolderHook {
         FlipFolderStore.reportOuterDesktopPackages(ctx, pkgs);
     }
 
-    private static void invalidateSpanCacheAndRefresh() {
+    /** 文件夹/去重图标配置变更时完整重载外屏桌面（清 Span 缓存 + 清 ViewPool + 拉取 LauncherModel 最新列表重绑） */
+    private static void reloadDesktopApps() {
         Object adapter = sAdapterRef != null ? sAdapterRef.get() : null;
+        if (adapter == null) return;
+        try {
+            invalidateSpanCacheOnly(adapter);
+            Object rv = XposedCompat.getField(adapter, "mRecycleview");
+            if (rv != null) {
+                Object pool = XposedCompat.callMethod(rv, "getRecycledViewPool");
+                if (pool != null) {
+                    XposedCompat.callMethod(pool, "clear");
+                }
+            }
+            List<Object> freshList = null;
+            Object presenter = XposedCompat.getField(adapter, "mAppPresenter");
+            if (presenter != null) {
+                Object model = XposedCompat.getField(presenter, "mLauncherModel");
+                if (model != null) {
+                    Object liveData = XposedCompat.callMethod(model, "getShowingAppListLiveData");
+                    Object val = liveData != null ? XposedCompat.callMethod(liveData, "getValue") : null;
+                    if (val instanceof List && !((List<?>) val).isEmpty()) {
+                        freshList = new ArrayList<>((List<?>) val);
+                    }
+                }
+            }
+            if (freshList == null && sLastRawShortcutList != null) {
+                freshList = new ArrayList<>(sLastRawShortcutList);
+            }
+            if (freshList != null) {
+                XposedCompat.callMethod(adapter, "onShowAppList", freshList);
+            }
+            if (rv instanceof View) {
+                ((View) rv).requestLayout();
+            }
+        } catch (Throwable t) {
+            XposedCompat.log("FlipExtra/DesktopFolder: reloadDesktopApps failed, fallback refresh: " + t);
+            invalidateSpanCacheAndRefresh();
+        }
+    }
+
+    private static void invalidateSpanCacheOnly(Object adapter) {
         if (adapter == null) return;
         try {
             Object rv = XposedCompat.getField(adapter, "mRecycleview");
@@ -1023,7 +1438,17 @@ public final class FlipDesktopFolderHook {
                     }
                 }
             }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void invalidateSpanCacheAndRefresh() {
+        Object adapter = sAdapterRef != null ? sAdapterRef.get() : null;
+        if (adapter == null) return;
+        try {
+            invalidateSpanCacheOnly(adapter);
             refreshAdapter();
+            Object rv = XposedCompat.getField(adapter, "mRecycleview");
             if (rv instanceof View) {
                 ((View) rv).requestLayout();
             }
@@ -1132,10 +1557,7 @@ public final class FlipDesktopFolderHook {
     private static FlipFolderStore.FolderItem findFolderByPkg(Context ctx, String pkg) {
         String id = FlipFolderStore.folderIdFromPkg(pkg);
         if (id == null || ctx == null) return null;
-        for (FlipFolderStore.FolderItem f : FlipFolderStore.loadDesktopFolders(ctx)) {
-            if (id.equals(f.id)) return f;
-        }
-        return null;
+        return FlipFolderStore.findDesktopFolderFast(ctx, id);
     }
 
     private static Context getAdapterContext(Object adapter) {

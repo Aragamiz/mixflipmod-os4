@@ -63,7 +63,7 @@ public final class DexPatcher {
                     if ("1.0.8-flip2".equals(val)) {
                         newFields.add(new ImmutableField(
                                 f.getDefiningClass(), f.getName(), f.getType(), f.getAccessFlags(),
-                                new ImmutableStringEncodedValue("1.5.2"),
+                                new ImmutableStringEncodedValue("1.5.3"),
                                 f.getAnnotations(), f.getHiddenApiRestrictions()));
                         classModified = true;
                         replacedVer++;
