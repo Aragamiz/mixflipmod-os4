@@ -180,8 +180,35 @@ public final class FlipFolderStore {
             saveLocalMirror(ctx, PREF_KEY_WIDGET_FOLDER, wJson);
         }
         if (dJson != null) {
-            sCachedDesktopJson = dJson;
-            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, dJson);
+            // 合并已有文件夹在 FlipHome 侧已调整过的 anchorIndex / colSpan / rowSpan，避免在 FlipMod 添加新文件夹时冲掉旧文件夹位置
+            String merged = mergePreservingDesktopPositions(ctx, dJson);
+            sCachedDesktopJson = merged;
+            saveLocalMirror(ctx, PREF_KEY_DESKTOP_FOLDERS, merged);
+        }
+    }
+
+    private static String mergePreservingDesktopPositions(Context ctx, String incomingJson) {
+        try {
+            List<FolderItem> existing = loadDesktopFolders(ctx);
+            if (existing.isEmpty()) return incomingJson;
+            java.util.Map<String, FolderItem> byId = new java.util.HashMap<>();
+            for (FolderItem ef : existing) {
+                byId.put(ef.id, ef);
+            }
+            JSONArray inArr = new JSONArray(incomingJson);
+            JSONArray outArr = new JSONArray();
+            for (int i = 0; i < inArr.length(); i++) {
+                FolderItem nf = FolderItem.fromJson(inArr.optJSONObject(i));
+                if (nf == null || nf.packages.isEmpty()) continue;
+                FolderItem old = byId.get(nf.id);
+                if (old != null && old.anchorIndex >= 0 && nf.anchorIndex < 0) {
+                    nf.anchorIndex = old.anchorIndex;
+                }
+                outArr.put(nf.toJson());
+            }
+            return outArr.toString();
+        } catch (Throwable ignored) {
+            return incomingJson;
         }
     }
 

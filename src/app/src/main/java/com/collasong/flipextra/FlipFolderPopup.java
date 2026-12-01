@@ -102,7 +102,28 @@ public final class FlipFolderPopup {
             backdrop.setFocusable(true);
             backdrop.setElevation(220f);
 
+            final android.hardware.display.DisplayManager dm =
+                    (android.hardware.display.DisplayManager) ctx.getSystemService(Context.DISPLAY_SERVICE);
+            final android.hardware.display.DisplayManager.DisplayListener[] dispListener =
+                    new android.hardware.display.DisplayManager.DisplayListener[1];
+            final android.view.ViewTreeObserver.OnGlobalLayoutListener[] globalListener =
+                    new android.view.ViewTreeObserver.OnGlobalLayoutListener[1];
+
             final Runnable dismiss = () -> {
+                if (dm != null && dispListener[0] != null) {
+                    try {
+                        dm.unregisterDisplayListener(dispListener[0]);
+                    } catch (Throwable ignored) {
+                    }
+                    dispListener[0] = null;
+                }
+                if (globalListener[0] != null) {
+                    try {
+                        host.getViewTreeObserver().removeOnGlobalLayoutListener(globalListener[0]);
+                    } catch (Throwable ignored) {
+                    }
+                    globalListener[0] = null;
+                }
                 if (blurTarget != null && android.os.Build.VERSION.SDK_INT >= 31) {
                     try {
                         blurTarget.setRenderEffect(null);
@@ -148,6 +169,8 @@ public final class FlipFolderPopup {
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setPadding(dp(ctx, 14), dp(ctx, 16), dp(ctx, 14), dp(ctx, 16));
             card.setClickable(true);
+            card.setClipChildren(false);
+            card.setClipToPadding(false);
 
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(ctx, 24));
@@ -158,17 +181,24 @@ public final class FlipFolderPopup {
             // 叠加柔和玻璃底色与描边，确保无论壁纸明暗都有清晰温润的玻璃卡片轮廓
             card.setBackground(bg);
 
-            // 3 列应用网格（图标尺寸、间距与字色阴影对齐外屏桌面原版图标）
+            // 3 列应用网格（图标尺寸、间距与字色阴影对齐外屏桌面原版图标；关闭裁剪以支持跨行自由拖拽换位）
             ScrollView scroll = new ScrollView(ctx);
             scroll.setVerticalScrollBarEnabled(false);
+            scroll.setClipChildren(false);
+            scroll.setClipToPadding(false);
             LinearLayout grid = new LinearLayout(ctx);
             grid.setOrientation(LinearLayout.VERTICAL);
+            grid.setClipChildren(false);
+            grid.setClipToPadding(false);
             scroll.addView(grid);
+
+            final java.util.List<View> cellViews = new java.util.ArrayList<>();
 
             Runnable populateGrid = new Runnable() {
                 @Override
                 public void run() {
                     grid.removeAllViews();
+                    cellViews.clear();
                     List<String> pkgs = folder.packages;
                     int cols = 3;
                     int iconSize = Math.min(dp(ctx, 54), Math.max(dp(ctx, 42), (cardW - dp(ctx, 56)) / 3));
@@ -178,6 +208,8 @@ public final class FlipFolderPopup {
                         LinearLayout row = new LinearLayout(ctx);
                         row.setOrientation(LinearLayout.HORIZONTAL);
                         row.setWeightSum(cols);
+                        row.setClipChildren(false);
+                        row.setClipToPadding(false);
                         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                         if (r > 0) rlp.topMargin = dp(ctx, 12);
@@ -230,8 +262,10 @@ public final class FlipFolderPopup {
                                     }
                                 });
 
-                                // 长按拖动换位（仿内屏官方文件夹）
-                                attachGridDragReorder(ctx, cell, idx, cols, folder, () -> {
+                                cellViews.add(cell);
+
+                                // 精准落点跨行拖拽换位（按松手坐标吸附最近目标格，不裁剪不消失）
+                                attachGridDragReorder(ctx, cell, idx, cellViews, folder, () -> {
                                     FlipFolderStore.updateDesktopFolderInPlace(ctx, folder);
                                     run();
                                     if (onOrderChanged != null) onOrderChanged.run();
@@ -260,6 +294,41 @@ public final class FlipFolderPopup {
             backdrop.addView(container, cardLp);
             host.addView(backdrop, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            // 监听 180° 旋转（DisplayListener + GlobalLayoutListener）：因为 180° 旋转宽高不变且 FlipHome 可能用 padding/translation 移位
+            final Runnable reposition = () -> {
+                if (backdrop.getParent() == null) return;
+                int hw = host.getWidth();
+                int hh = host.getHeight();
+                if (hw <= 0 || hh <= 0) return;
+                Rect sr = computeSafeRect(host, safeBoundsView, hw, hh, ctx);
+                int cw = Math.max(dp(ctx, 210), sr.width() - marginH * 2);
+                int maxH = Math.max(dp(ctx, 220), sr.height() - marginV * 2);
+                int eH = Math.min(maxH, dp(ctx, 130) + ((folder.packages.size() + 2) / 3) * dp(ctx, 88));
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) container.getLayoutParams();
+                int newLeft = sr.left + (sr.width() - cw) / 2;
+                int newTop = sr.top + Math.max(marginV, (sr.height() - eH) / 2);
+                if (lp.width != cw || lp.leftMargin != newLeft || lp.topMargin != newTop) {
+                    lp.width = cw;
+                    lp.leftMargin = newLeft;
+                    lp.topMargin = newTop;
+                    container.setLayoutParams(lp);
+                }
+            };
+            globalListener[0] = () -> backdrop.post(reposition);
+            host.getViewTreeObserver().addOnGlobalLayoutListener(globalListener[0]);
+            if (dm != null) {
+                dispListener[0] = new android.hardware.display.DisplayManager.DisplayListener() {
+                    @Override public void onDisplayAdded(int displayId) {}
+                    @Override public void onDisplayRemoved(int displayId) {}
+                    @Override public void onDisplayChanged(int displayId) {
+                        backdrop.post(reposition);
+                        backdrop.postDelayed(reposition, 100);
+                        backdrop.postDelayed(reposition, 260);
+                    }
+                };
+                dm.registerDisplayListener(dispListener[0], new android.os.Handler(android.os.Looper.getMainLooper()));
+            }
 
             backdrop.setAlpha(0f);
             container.setScaleX(0.84f);
@@ -292,7 +361,7 @@ public final class FlipFolderPopup {
     }
 
     private static void attachGridDragReorder(
-            Context ctx, View cell, int curIdx, int cols,
+            Context ctx, View cell, int curIdx, List<View> cellViews,
             FlipFolderStore.FolderItem folder, Runnable onChanged) {
         final float[] downXY = new float[2];
         final boolean[] dragging = new boolean[1];
@@ -300,7 +369,12 @@ public final class FlipFolderPopup {
         cell.setOnLongClickListener(v -> {
             dragging[0] = true;
             v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            v.animate().scaleX(1.12f).scaleY(1.12f).setDuration(100).start();
+            // 仅用 translationZ 抬高层级，严禁在 LinearLayout 内调用 bringToFront()（会改变子 View 排布导致图标偏离手指！）
+            v.setTranslationZ(dp(ctx, 16));
+            if (v.getParent() instanceof View) {
+                ((View) v.getParent()).setTranslationZ(dp(ctx, 12));
+            }
+            v.animate().scaleX(1.10f).scaleY(1.10f).alpha(0.92f).setDuration(100).start();
             if (v.getParent() != null) {
                 v.getParent().requestDisallowInterceptTouchEvent(true);
             }
@@ -323,23 +397,39 @@ public final class FlipFolderPopup {
             }
             if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                 dragging[0] = false;
-                float dx = ev.getRawX() - downXY[0];
-                float dy = ev.getRawY() - downXY[1];
-                v.animate().translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(120).start();
-                int th = dp(ctx, 28);
-                if (Math.abs(dx) > th || Math.abs(dy) > th) {
-                    int dCol = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 1 : -1) : 0;
-                    int dRow = Math.abs(dy) > Math.abs(dx) ? (dy > 0 ? 1 : -1) : 0;
-                    int r = curIdx / cols + dRow;
-                    int c = curIdx % cols + dCol;
-                    int target = r * cols + c;
-                    if (target < 0) target = 0;
-                    if (target >= folder.packages.size()) target = folder.packages.size() - 1;
-                    if (target != curIdx) {
-                        String moved = folder.packages.remove(curIdx);
-                        folder.packages.add(target, moved);
-                        onChanged.run();
+                float dropX = ev.getRawX();
+                float dropY = ev.getRawY();
+                v.setTranslationZ(0f);
+                if (v.getParent() instanceof View) {
+                    ((View) v.getParent()).setTranslationZ(0f);
+                }
+                v.setTranslationX(0f);
+                v.setTranslationY(0f);
+                v.setScaleX(1f);
+                v.setScaleY(1f);
+                v.setAlpha(1f);
+
+                // 按松手时的真实屏幕坐标，计算距离最近的格子索引，精准落点不漂移
+                int target = curIdx;
+                float bestDistSq = Float.MAX_VALUE;
+                int[] loc = new int[2];
+                for (int i = 0; i < cellViews.size() && i < folder.packages.size(); i++) {
+                    View cv = cellViews.get(i);
+                    cv.getLocationOnScreen(loc);
+                    float cx = loc[0] + cv.getWidth() * 0.5f;
+                    float cy = loc[1] + cv.getHeight() * 0.5f;
+                    float dx = dropX - cx;
+                    float dy = dropY - cy;
+                    float distSq = dx * dx + dy * dy;
+                    if (distSq < bestDistSq) {
+                        bestDistSq = distSq;
+                        target = i;
                     }
+                }
+                if (target != curIdx && target >= 0 && target < folder.packages.size()) {
+                    String moved = folder.packages.remove(curIdx);
+                    folder.packages.add(target, moved);
+                    onChanged.run();
                 }
                 return true;
             }
