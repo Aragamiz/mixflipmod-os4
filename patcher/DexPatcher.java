@@ -38,7 +38,7 @@ import java.util.List;
  */
 public final class DexPatcher {
 
-    private static final String TARGET_VER = "1.5.4";
+    private static final String TARGET_VER = "1.5.5";
     private static final String ORIG_PKG = "cn.zeldati.mixflipmod";
     private static final String TARGET_PKG = "io.github.aragamiz.mixflipmod_os4";
 
@@ -53,6 +53,7 @@ public final class DexPatcher {
 
         boolean patchedMain = false;
         boolean patchedIx1 = false;
+        boolean patchedVg1 = false;
         int replacedVer = 0;
         int replacedPkg = 0;
 
@@ -192,6 +193,26 @@ public final class DexPatcher {
                             m.getDefiningClass(), m.getName(), m.getParameters(),
                             m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
                             m.getHiddenApiRestrictions(), mut));
+                } else if (impl != null && "Lvg1;".equals(type) && "j".equals(m.getName())
+                        && m.getParameterTypes().size() == 2
+                        && "Ljava/util/List;".equals(m.getParameterTypes().get(1).toString())) {
+                    int p1 = impl.getRegisterCount() - 1; // 2 static args: p0=bx1, p1=List
+                    MutableMethodImplementation mut = new MutableMethodImplementation(impl);
+                    ImmutableMethodReference ref = new ImmutableMethodReference(
+                            "Lcom/collasong/flipextra/ExtraPrefsUI;",
+                            "filterScopePackages",
+                            Collections.singletonList("Ljava/util/List;"),
+                            "Ljava/util/List;"
+                    );
+                    mut.addInstruction(0, new BuilderInstruction3rc(
+                            Opcode.INVOKE_STATIC_RANGE, p1, 1, ref));
+                    mut.addInstruction(1, new BuilderInstruction11x(Opcode.MOVE_RESULT_OBJECT, p1));
+                    patchedVg1 = true;
+                    classModified = true;
+                    newMethods.add(new ImmutableMethod(
+                            m.getDefiningClass(), m.getName(), m.getParameters(),
+                            m.getReturnType(), m.getAccessFlags(), m.getAnnotations(),
+                            m.getHiddenApiRestrictions(), mut));
                 } else if (impl != null) {
                     boolean methodMod = false;
                     MutableMethodImplementation mut = null;
@@ -245,8 +266,9 @@ public final class DexPatcher {
             pool.internClass(cd);
         }
 
-        if (!patchedMain || !patchedIx1) {
-            throw new IllegalStateException("Patch incomplete: main=" + patchedMain + " ix1=" + patchedIx1);
+        if (!patchedMain || !patchedIx1 || !patchedVg1) {
+            throw new IllegalStateException("Patch incomplete: main=" + patchedMain
+                    + " ix1=" + patchedIx1 + " vg1=" + patchedVg1);
         }
         pool.writeTo(new FileDataStore(outFile));
         System.out.println("DEX_PATCH_OK: MainActivity.onCreate + ix1.d (verStrings=" + replacedVer + ", pkgStrings=" + replacedPkg + ")");

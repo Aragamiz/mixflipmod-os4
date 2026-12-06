@@ -40,7 +40,7 @@ if (!$KeyAlias) { $KeyAlias = "flipclock" }
 
 $TargetPkg = "io.github.aragamiz.mixflipmod_os4"
 $TargetVerCode = "21"
-$TargetVer = "1.5.5-beta"
+$TargetVer = "1.5.5"
 $ReleaseTag = "$TargetVerCode-$TargetVer"
 $ReleaseDir = Join-Path $Here ("release\" + $ReleaseTag)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null

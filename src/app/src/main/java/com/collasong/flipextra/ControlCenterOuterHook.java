@@ -1,14 +1,19 @@
 package com.collasong.flipextra;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * P4-2 修复：接管 mixflipmod 在 OS4.0.4.0 下失效的 sysui_control_center（外屏控制中心增强）。
@@ -144,13 +149,15 @@ public final class ControlCenterOuterHook {
 
             try {
                 Class<?> tileCls = cl.loadClass("miui.systemui.controlcenter.qs.tileview.QSTileItemView");
-                XposedCompat.hookAllMethods(tileCls, "onFinishInflate", new XposedCompat.SimpleCallback() {
+                XposedCompat.hookAllMethods(tileCls, "onFinishInflate$lambda$2", new XposedCompat.Callback() {
+                    @Override
+                    public void before(XposedCompat.HookParam param) {
+                        sInAvailable.set(Boolean.TRUE);
+                    }
+
                     @Override
                     public void after(XposedCompat.HookParam param) {
-                        if (param.thisObject instanceof FrameLayout) {
-                            FrameLayout fl = (FrameLayout) param.thisObject;
-                            fl.setOnLongClickListener(v -> false);
-                        }
+                        sInAvailable.remove();
                     }
                 });
             } catch (Throwable ignored) {
@@ -336,6 +343,268 @@ public final class ControlCenterOuterHook {
                                         f.set(param.thisObject, orig);
                                     } catch (Throwable ignored) {
                                     }
+                                }
+                            }
+                        });
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                Class<?> animCtrlCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.main.MainPanelAnimController");
+                final Field fMainContainer = animCtrlCls.getDeclaredField("mainPanelContainer");
+                final Field fBlurExt = animCtrlCls.getDeclaredField("blurUtilsExt");
+                fMainContainer.setAccessible(true);
+                fBlurExt.setAccessible(true);
+                XposedCompat.hookAllMethods(animCtrlCls, "onShown", new XposedCompat.SimpleCallback() {
+                    @Override
+                    public void after(XposedCompat.HookParam param) {
+                        if (!sIsCompact || param.thisObject == null) {
+                            return;
+                        }
+                        try {
+                            Object rootView = param.thisObject.getClass().getMethod("getView")
+                                    .invoke(param.thisObject);
+                            if (rootView instanceof View) {
+                                View rv = (View) rootView;
+                                rv.setAlpha(1.0f);
+                                rv.setScaleX(1.0f);
+                                rv.setScaleY(1.0f);
+                            }
+                            Object container = fMainContainer.get(param.thisObject);
+                            Object blurExt = fBlurExt.get(param.thisObject);
+                            if (container instanceof View) {
+                                View cv = (View) container;
+                                cv.setVisibility(View.VISIBLE);
+                                cv.setAlpha(1.0f);
+                                if (blurExt != null) {
+                                    blurExt.getClass()
+                                            .getMethod("applyAlphaScale", View.class, float.class)
+                                            .invoke(blurExt, cv, 1.0f);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            // 修复外屏 COMPACT 模式下长按 Wi-Fi / 移动网络等卡片瓷贴展开二级面板时动画失效：
+            // 外屏下起点是 QSTileItemView（含 QSTileItemIconView），但 DetailPanelTilesDelegate.views
+            // 中为 cardStyleTileSpecs 预建的 fakeView 却是内屏大卡片 QSCardItemView，导致 DetailPanelAnimator
+            // 无法将其当作 QSTileItemIconView 做圆角/图标缩放过渡（而 bt 因单独创建了 QSTileItemIconView 所以正常）。
+            try {
+                final Class<?> detailDelegateCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.secondary.detail.DetailPanelTilesDelegate");
+                final Class<?> cardItemViewCls = cl.loadClass(
+                        "miui.systemui.controlcenter.qs.tileview.QSCardItemView");
+                final Class<?> tileIconViewCls = cl.loadClass(
+                        "miui.systemui.controlcenter.qs.tileview.QSTileItemIconView");
+                final Class<?> secParamsKtCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.secondary.SecondaryParamsKt");
+                final Class<?> detailAdapterCls = cl.loadClass(
+                        "com.android.systemui.plugins.qs.DetailAdapter");
+                final Class<?> qsTileCls = cl.loadClass(
+                        "com.android.systemui.plugins.qs.QSTile");
+
+                final Method mGetViews = detailDelegateCls.getDeclaredMethod("getViews");
+                final Method mGetTiles = detailDelegateCls.getDeclaredMethod("getTiles");
+                final Method mUpdateViewBlur = detailDelegateCls.getDeclaredMethod(
+                        "updateViewBlur", qsTileCls, View.class);
+                final Method mFrom = secParamsKtCls.getDeclaredMethod("from", detailAdapterCls);
+                final Field fSysUiCtx = detailDelegateCls.getDeclaredField("sysUIContext");
+                final Constructor<?> cTileIcon = tileIconViewCls.getConstructor(
+                        Context.class, Context.class, boolean.class, boolean.class);
+                mGetViews.setAccessible(true);
+                mGetTiles.setAccessible(true);
+                mUpdateViewBlur.setAccessible(true);
+                mFrom.setAccessible(true);
+                fSysUiCtx.setAccessible(true);
+
+                final Map<String, ViewGroup> compactFakeViews = new HashMap<>();
+                final ThreadLocal<Object[]> savedFakeEntry = new ThreadLocal<>();
+
+                XposedCompat.hookAllMethods(detailDelegateCls, "prepareShow", new XposedCompat.Callback() {
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    public void before(XposedCompat.HookParam param) {
+                        if (!sIsCompact || param.thisObject == null
+                                || param.args == null || param.args.length == 0 || param.args[0] == null) {
+                            return;
+                        }
+                        try {
+                            Object paramsObj = param.args[0];
+                            Object adapter = paramsObj.getClass().getMethod("getAdapter").invoke(paramsObj);
+                            if (adapter == null) {
+                                return;
+                            }
+                            String spec = (String) mFrom.invoke(null, adapter);
+                            if (spec == null) {
+                                return;
+                            }
+                            Map<String, ViewGroup> views = (Map<String, ViewGroup>) mGetViews.invoke(param.thisObject);
+                            if (views == null) {
+                                return;
+                            }
+                            ViewGroup origView = views.get(spec);
+                            if (origView == null || !cardItemViewCls.isInstance(origView)) {
+                                return;
+                            }
+
+                            ViewGroup compactView = compactFakeViews.get(spec);
+                            if (compactView == null) {
+                                Context pluginCtx = (Context) param.thisObject.getClass()
+                                        .getMethod("getContext").invoke(param.thisObject);
+                                Context sysUiCtx = (Context) fSysUiCtx.get(param.thisObject);
+                                compactView = (ViewGroup) cTileIcon.newInstance(
+                                        pluginCtx, sysUiCtx, true, false);
+                                compactFakeViews.put(spec, compactView);
+                            }
+
+                            Map<String, Object> tiles = (Map<String, Object>) mGetTiles.invoke(param.thisObject);
+                            Object tile = tiles != null ? tiles.get(spec) : null;
+                            if (tile != null) {
+                                mUpdateViewBlur.invoke(param.thisObject, tile, compactView);
+                            }
+
+                            views.put(spec, compactView);
+                            savedFakeEntry.set(new Object[]{views, spec, origView});
+                            XposedCompat.log(TAG + ": prepareShow swapped fakeView for spec=" + spec
+                                    + " orig=" + origView.getClass().getSimpleName());
+                        } catch (Throwable t) {
+                            XposedCompat.log(TAG + ": compact fakeView swap failed: " + t);
+                        }
+                    }
+
+                    @Override
+                    @SuppressWarnings("unchecked")
+                    public void after(XposedCompat.HookParam param) {
+                        Object[] saved = savedFakeEntry.get();
+                        if (saved != null) {
+                            savedFakeEntry.remove();
+                            try {
+                                Map<String, ViewGroup> views = (Map<String, ViewGroup>) saved[0];
+                                String spec = (String) saved[1];
+                                ViewGroup origView = (ViewGroup) saved[2];
+                                views.put(spec, origView);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedCompat.log(TAG + ": DetailPanelTilesDelegate hook skipped: " + t);
+            }
+
+            // 修复 COMPACT 模式下 QSController.getTile("wifi"/"cell") 未查找 CompactQSCardController 导致
+            // DetailPanelAnimator.collapse() 拿到内屏未附着 holder、动画失效的问题
+            try {
+                final Class<?> compactCardCtrlCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.main.qs.CompactQSCardController");
+                final Class<?> qsCtrlCls = cl.loadClass(
+                        "miui.systemui.controlcenter.qs.QSController");
+                final Field fQsRecords = compactCardCtrlCls.getDeclaredField("qsRecords");
+                fQsRecords.setAccessible(true);
+                final Method mGetSpec = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.main.qs.QSRecord").getMethod("getSpec");
+                final java.util.concurrent.atomic.AtomicReference<Object> compactCtrlRef =
+                        new java.util.concurrent.atomic.AtomicReference<>();
+
+                XposedCompat.hookAllMethods(compactCardCtrlCls, "onCreate", new XposedCompat.SimpleCallback() {
+                    @Override
+                    public void after(XposedCompat.HookParam param) {
+                        if (param.thisObject != null) {
+                            compactCtrlRef.set(param.thisObject);
+                        }
+                    }
+                });
+
+                XposedCompat.hookAllMethods(qsCtrlCls, "getTile", new XposedCompat.SimpleCallback() {
+                    @Override
+                    public void before(XposedCompat.HookParam param) {
+                        if (!sIsCompact || param.args == null || param.args.length == 0
+                                || !(param.args[0] instanceof String)) {
+                            return;
+                        }
+                        String spec = (String) param.args[0];
+                        Object compactCtrl = compactCtrlRef.get();
+                        if (compactCtrl == null) {
+                            return;
+                        }
+                        try {
+                            Object listObj = fQsRecords.get(compactCtrl);
+                            if (listObj instanceof List) {
+                                for (Object rec : (List<?>) listObj) {
+                                    if (rec != null && spec.equals(mGetSpec.invoke(rec))) {
+                                        param.setResult(rec);
+                                        return;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable t) {
+                XposedCompat.log(TAG + ": CompactQSCardController/QSController.getTile hook skipped: " + t);
+            }
+
+            // 临时诊断：观测 DetailPanelAnimator.expand() 的 fromView 与 fakeView 状态
+            try {
+                final Class<?> dpAnimCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.secondary.detail.DetailPanelAnimator");
+                final Field fFromView = dpAnimCls.getDeclaredField("fromView");
+                final Field fAnimValue = dpAnimCls.getDeclaredField("animValue");
+                final Method mGetFakeView = dpAnimCls.getDeclaredMethod("getFakeView");
+                fFromView.setAccessible(true);
+                fAnimValue.setAccessible(true);
+                mGetFakeView.setAccessible(true);
+                XposedCompat.hookAllMethods(dpAnimCls, "expand", new XposedCompat.SimpleCallback() {
+                    @Override
+                    public void after(XposedCompat.HookParam param) {
+                        if (!sIsCompact || param.thisObject == null) {
+                            return;
+                        }
+                        try {
+                            Object fv = fFromView.get(param.thisObject);
+                            Object fake = mGetFakeView.invoke(param.thisObject);
+                            Object av = fAnimValue.get(param.thisObject);
+                            XposedCompat.log(TAG + ": expand fromView=" + (fv != null ? fv.getClass().getSimpleName() : "null")
+                                    + " fakeView=" + (fake != null ? fake.getClass().getSimpleName() : "null")
+                                    + " animValue=" + av);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                Class<?> detailAnimCls = cl.loadClass(
+                        "miui.systemui.controlcenter.panel.secondary.detail.DetailPanelAnimator");
+                final Field fFromView = detailAnimCls.getDeclaredField("fromView");
+                fFromView.setAccessible(true);
+                XposedCompat.hookAllMethods(detailAnimCls, "checkAndUpdateFromView",
+                        new XposedCompat.SimpleCallback() {
+                            @Override
+                            public void after(XposedCompat.HookParam param) {
+                                if (!sIsCompact || param.thisObject == null) {
+                                    return;
+                                }
+                                Object res = param.getResult();
+                                if (Boolean.TRUE.equals(res)) {
+                                    return;
+                                }
+                                try {
+                                    Object fv = fFromView.get(param.thisObject);
+                                    if (fv != null) {
+                                        Object itemFrame = fv.getClass().getMethod("getItemFrame").invoke(fv);
+                                        if (itemFrame instanceof View && ((View) itemFrame).isAttachedToWindow()) {
+                                            param.setResult(Boolean.TRUE);
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
                                 }
                             }
                         });

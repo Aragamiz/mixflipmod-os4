@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.util.Log;
 
@@ -96,6 +97,7 @@ public final class ExtraPrefsUI {
     private static volatile boolean sInjected = false;
     private static volatile boolean sDefaultsChecked = false;
     private static volatile WeakReference<Activity> sMainActRef;
+    private static volatile Context sAppContext;
     private static volatile SharedPreferences sRemotePrefs;
     private static volatile Object sDesktopFolderVector;
     private static volatile Object sWidgetFolderVector;
@@ -150,6 +152,10 @@ public final class ExtraPrefsUI {
             return;
         }
         sMainActRef = new WeakReference<>(act);
+        try {
+            sAppContext = act.getApplicationContext();
+        } catch (Throwable ignored) {
+        }
         try {
             wrapActivityResources(act);
         } catch (Throwable t) {
@@ -343,6 +349,45 @@ public final class ExtraPrefsUI {
             }
         }
         return v80Cls.getMethod("d").invoke(v80);
+    }
+
+    /**
+     * 过滤掉未安装的应用包名，防止 vg1.j 向 LSPosed 请求不存在的作用域而弹出异常通知。
+     */
+    public static List<String> filterScopePackages(List<String> pkgs) {
+        if (pkgs == null || pkgs.isEmpty()) {
+            return pkgs;
+        }
+        Context ctx = sAppContext;
+        if (ctx == null && sMainActRef != null) {
+            ctx = sMainActRef.get();
+        }
+        if (ctx == null) {
+            return pkgs;
+        }
+        PackageManager pm = ctx.getPackageManager();
+        if (pm == null) {
+            return pkgs;
+        }
+        List<String> out = new ArrayList<>(pkgs.size());
+        for (String pkg : pkgs) {
+            if (pkg == null || pkg.isEmpty()) {
+                continue;
+            }
+            if ("system".equals(pkg) || "android".equals(pkg)) {
+                out.add(pkg);
+                continue;
+            }
+            try {
+                pm.getPackageInfo(pkg, 0);
+                out.add(pkg);
+            } catch (PackageManager.NameNotFoundException ignored) {
+                Log.i(TAG, "skip uninstalled scope request: " + pkg);
+            } catch (Throwable t) {
+                out.add(pkg);
+            }
+        }
+        return out;
     }
 
     public static void ensureDefaults(SharedPreferences sp) {

@@ -56,6 +56,18 @@ public final class XposedCompat {
         sModule = module;
     }
 
+    public static SharedPreferences getRemotePrefs() {
+        XposedModule m = sModule;
+        if (m == null) {
+            return null;
+        }
+        try {
+            return m.getRemotePreferences("mixflipmod");
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static boolean getBool(String key, boolean defVal) {
         XposedModule m = sModule;
         if (m == null) {

@@ -30,6 +30,7 @@ public final class MixFlipExtraModule extends XposedModule {
             OuterFullscreenHook.installFlipHomeGestureHook(cl);
             FlipCustomWidgetHook.install(cl);
             FlipDesktopFolderHook.install(cl);
+            OuterRecentsMenuFixHook.install(cl);
         } else if ("com.tencent.wetype".equals(pkg)) {
             WeTypeOuterHook.install(cl);
         } else if ("com.android.contacts".equals(pkg)) {
@@ -39,6 +40,7 @@ public final class MixFlipExtraModule extends XposedModule {
         } else if ("com.netease.cloudmusic".equals(pkg)) {
             NetEaseOuterHook.install(cl);
         }
+        OuterAppTopBarHook.install(pkg, cl);
     }
 
     @Override

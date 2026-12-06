@@ -32,6 +32,13 @@
 
 ## 版本更新记录
 
+### v1.5.5 (`21-1.5.5`)
+- **修复**：彻底解决 HyperOS 4 下「隐藏外屏状态栏时钟」失效及开关切换不即时生效的问题（适配 `HomeStatusBarViewBinderInjector`、`Clock` / `MiuiClock`、`TinyMiuiClockView` 与 `DisplayMetrics` 外屏判定，并接入配置变更实时监听）。
+- **修复**：解决「外屏应用顶栏适配」在 HyperOS 4 上失效的问题（原版误检 `Display(0)` 物理分辨率；改用 `Display 0/1` 亮屏状态与 `DisplayMetrics` 判定后正确清零外屏 `status_bar_height*`）。
+- **修复**：过滤未安装应用的作用域请求（`filterScopePackages`），根治未安装微信输入法等可选应用时 LSPosed 弹出「未找到作用域请求中的 xxx」异常通知的问题。
+- **修复**：修复外屏控制中心磁贴长按失效（解除 `Style.COMPACT` 拦截并移除 `v -> false` 覆盖）、次级面板（如 WLAN）返回后变成空白毛玻璃以及收起动画跳过硬切的问题。
+- **修复**：优化外屏桌面文件夹展开弹层阴影（改由外层容器承载轮廓阴影以贴合磨砂圆角），修复打开文件夹时桌面多任务触发问题；并修复单应用最近任务长按菜单被右侧摄像头安全区裁切及补齐按压微缩/回弹动画。
+
 ### v1.5.4 (`20-1.5.4`)
 - **关键修复**：修复独立包名派生版（`io.github.aragamiz.mixflipmod_os4`）在 LSPosed 仓库安装后提示「未激活」的问题（补齐 `AndroidManifest.xml` 中 `XposedService` / `androidx-startup` / `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 包名前缀替换，并同步替换原包 `classes.dex` 中 2 处硬编码包名）。
 - **修复**：自动清理桌面文件夹与小部件文件夹中已卸载的应用残留（避免残留默认绿机器人图标且在选应用页删不掉）。

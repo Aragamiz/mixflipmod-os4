@@ -4,7 +4,7 @@
 
 - **源码仓库**：[Aragamiz/mixflipmod-os4](https://github.com/Aragamiz/mixflipmod-os4)
 - **安装提示**：使用本派生版前请先卸载原版 `cn.zeldati.mixflipmod`，避免 Hook 冲突；更新后请使用 `--no-incremental` 安装并按需重启。
-- **Release Tag 格式**：`20-1.5.4`（`[versionCode]-[versionName]`）
+- **Release Tag 格式**：`21-1.5.5`（`[versionCode]-[versionName]`）
 
 ## 主要增强功能
 
@@ -16,6 +16,14 @@
 - 修复 OS4 下失效的外屏通知菜单、控制中心、`3+3` 设备中心与媒体/焦点通知柔光玻璃
 - 外屏小部件轻柔光玻璃与 **7 档通透度实时调节**（规避 Vulkan ANR 并支持深底自动反白）
 - 微信输入法 4.0.1+ 正置避让 / 倒置全宽适配、外屏拨号盘对齐、计算器与网易云外屏修复、合盖唤醒小爱直达陪伴模式
+
+## v1.5.5 更新亮点
+
+- **修复**：彻底修复 HyperOS 4「隐藏外屏状态栏时钟」失效与开关切换不即时刷新问题，支持 `Clock` / `MiuiClock` 与 `HomeStatusBarViewBinderInjector`
+- **修复**：修复「外屏应用顶栏适配」在 HyperOS 4 外屏不生效问题（改用 `Display 0/1` 状态与 `DisplayMetrics` 判定）
+- **修复**：自动过滤未安装应用的作用域请求，消除未安装微信输入法等应用时 LSPosed 弹出作用域异常通知
+- **修复**：修复外屏控制中心磁贴长按失效、次级面板（如 WLAN）返回主面板变空白毛玻璃及收起动画跳过问题
+- **修复**：优化外屏桌面文件夹阴影与打开文件夹时多任务误触问题，并修复单应用最近任务长按菜单右侧被裁切与补齐微缩/回弹动画
 
 ## v1.5.4 更新亮点
 
