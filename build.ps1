@@ -39,8 +39,8 @@ if (![System.IO.Path]::IsPathRooted($KsFile)) { $KsFile = (Resolve-Path (Join-Pa
 if (!$KeyAlias) { $KeyAlias = "flipclock" }
 
 $TargetPkg = "io.github.aragamiz.mixflipmod_os4"
-$TargetVerCode = "20"
-$TargetVer = "1.5.4"
+$TargetVerCode = "21"
+$TargetVer = "1.5.5-beta"
 $ReleaseTag = "$TargetVerCode-$TargetVer"
 $ReleaseDir = Join-Path $Here ("release\" + $ReleaseTag)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null

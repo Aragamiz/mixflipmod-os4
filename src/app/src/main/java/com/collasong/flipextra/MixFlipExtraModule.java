@@ -19,6 +19,7 @@ public final class MixFlipExtraModule extends XposedModule {
         ClassLoader cl = param.getClassLoader();
         if ("com.android.systemui".equals(pkg)) {
             StatusLockHook.install(cl);
+            OuterStatusBarClockHook.install(cl);
             OuterNotificationHook.install(cl);
             ControlCenterOuterHook.install(cl);
             OuterMediaFocusGlassHook.install(cl);

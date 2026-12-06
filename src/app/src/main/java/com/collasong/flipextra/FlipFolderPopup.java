@@ -39,6 +39,62 @@ public final class FlipFolderPopup {
     private static final String TAG = "FlipExtra/FolderPopup";
     private static final int OVERLAY_TAG_ID = 0x5F464C44;
 
+    private static volatile FrameLayout sActiveBackdrop;
+    private static volatile View sActiveCard;
+    private static volatile Runnable sActiveDismiss;
+    private static volatile boolean sSwallowUntilUp = false;
+
+    public static boolean isInterceptingTouch() {
+        return sActiveBackdrop != null || sSwallowUntilUp;
+    }
+
+    /**
+     * 在 Activity.dispatchTouchEvent 入口拦截全部触摸事件：
+     * - 点击/触摸文件夹卡片外部任意区域：立即关闭弹窗，并吞掉本次手势直到抬手，彻底防止底层 FlipHome 滑动或触发多任务；
+     * - 触摸文件夹卡片内部：仅转发给弹窗自身视图树，严禁透传给底层桌面。
+     */
+    public static boolean dispatchActivityTouch(MotionEvent ev) {
+        if (ev == null) {
+            return false;
+        }
+        int act = ev.getActionMasked();
+        if (sSwallowUntilUp) {
+            if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                sSwallowUntilUp = false;
+            }
+            return true;
+        }
+        FrameLayout backdrop = sActiveBackdrop;
+        if (backdrop == null) {
+            return false;
+        }
+        if (act == MotionEvent.ACTION_DOWN) {
+            View card = sActiveCard;
+            boolean insideCard = false;
+            if (card != null && card.getWidth() > 0 && card.getHeight() > 0) {
+                int[] loc = new int[2];
+                card.getLocationOnScreen(loc);
+                float rx = ev.getRawX();
+                float ry = ev.getRawY();
+                insideCard = rx >= loc[0] && rx <= loc[0] + card.getWidth()
+                        && ry >= loc[1] && ry <= loc[1] + card.getHeight();
+            }
+            if (!insideCard) {
+                sSwallowUntilUp = true;
+                Runnable d = sActiveDismiss;
+                if (d != null) {
+                    d.run();
+                }
+                return true;
+            }
+        }
+        try {
+            backdrop.dispatchTouchEvent(ev);
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
     private FlipFolderPopup() {
     }
 
@@ -110,6 +166,11 @@ public final class FlipFolderPopup {
                     new android.view.ViewTreeObserver.OnGlobalLayoutListener[1];
 
             final Runnable dismiss = () -> {
+                if (sActiveBackdrop == backdrop) {
+                    sActiveBackdrop = null;
+                    sActiveCard = null;
+                    sActiveDismiss = null;
+                }
                 if (dm != null && dispListener[0] != null) {
                     try {
                         dm.unregisterDisplayListener(dispListener[0]);
@@ -139,6 +200,16 @@ public final class FlipFolderPopup {
                         }).start();
             };
             backdrop.setOnClickListener(v -> dismiss.run());
+            backdrop.setOnTouchListener((v, ev) -> {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                int act = ev.getActionMasked();
+                if (act == MotionEvent.ACTION_UP) {
+                    dismiss.run();
+                }
+                return true;
+            });
 
             int marginH = dp(ctx, 8);
             int marginV = dp(ctx, 14);
@@ -169,6 +240,12 @@ public final class FlipFolderPopup {
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setPadding(0, 0, 0, 0);
             card.setClickable(true);
+            card.setOnTouchListener((v, ev) -> {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                return false;
+            });
             card.setClipChildren(true);
             card.setClipToPadding(true);
 
@@ -304,6 +381,10 @@ public final class FlipFolderPopup {
             backdrop.addView(container, cardLp);
             host.addView(backdrop, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            sActiveBackdrop = backdrop;
+            sActiveCard = card;
+            sActiveDismiss = dismiss;
+            sSwallowUntilUp = false;
 
             // 监听 180° 旋转（DisplayListener + GlobalLayoutListener）：因为 180° 旋转宽高不变且 FlipHome 可能用 padding/translation 移位
             final Runnable reposition = () -> {

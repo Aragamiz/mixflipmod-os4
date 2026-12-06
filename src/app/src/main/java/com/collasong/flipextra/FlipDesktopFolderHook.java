@@ -109,6 +109,24 @@ public final class FlipDesktopFolderHook {
             });
         } catch (Throwable ignored) {
         }
+        try {
+            XposedCompat.hookMethod(android.app.Activity.class, "dispatchTouchEvent",
+                    new Class<?>[]{MotionEvent.class}, new XposedCompat.SimpleCallback() {
+                        @Override
+                        public void before(XposedCompat.HookParam param) {
+                            if (FlipFolderPopup.isInterceptingTouch()
+                                    && param.args != null && param.args.length > 0
+                                    && param.args[0] instanceof MotionEvent) {
+                                if (FlipFolderPopup.dispatchActivityTouch((MotionEvent) param.args[0])) {
+                                    param.setResult(Boolean.TRUE);
+                                }
+                            }
+                        }
+                    });
+            XposedCompat.log(TAG + ": hooked Activity.dispatchTouchEvent for folder popup touch isolation");
+        } catch (Throwable t) {
+            XposedCompat.log(TAG + ": hook Activity.dispatchTouchEvent failed: " + t);
+        }
     }
 
     private static void ensureReceiver(Context ctx) {
