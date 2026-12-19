@@ -39,6 +39,8 @@ public final class MixFlipExtraModule extends XposedModule {
             CalculatorOuterHook.install(cl);
         } else if ("com.netease.cloudmusic".equals(pkg)) {
             NetEaseOuterHook.install(cl);
+        } else if ("com.miui.voiceassist".equals(pkg)) {
+            OuterXiaoAiMemoryHook.install(cl);
         }
         OuterAppTopBarHook.install(pkg, cl);
     }

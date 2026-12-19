@@ -4,5 +4,6 @@
         <item>com.android.systemui</item>
         <item>com.tencent.wetype</item>
         <item>com.android.contacts</item>
+        <item>com.miui.voiceassist</item>
     </string-array>
 </resources>

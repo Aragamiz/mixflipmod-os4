@@ -38,7 +38,7 @@ import java.util.List;
  */
 public final class DexPatcher {
 
-    private static final String TARGET_VER = "1.5.5";
+    private static final String TARGET_VER = "1.5.6";
     private static final String ORIG_PKG = "cn.zeldati.mixflipmod";
     private static final String TARGET_PKG = "io.github.aragamiz.mixflipmod_os4";
 

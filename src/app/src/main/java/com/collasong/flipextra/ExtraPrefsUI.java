@@ -38,6 +38,7 @@ public final class ExtraPrefsUI {
     public static final String KEY_OUTER_SHELL_LETTERBOX_FIX = "sysui_outer_shell_letterbox_fix";
     public static final String KEY_FLIPHOME_CUSTOM_WIDGETS = "fliphome_custom_widgets";
     public static final String KEY_FLIPHOME_DESKTOP_FOLDERS = "fliphome_desktop_folders";
+    public static final String KEY_XIAOAI_OUTER_MEMORY_FIX = "voiceassist_outer_memory_fix";
 
     private static final int ID_STATUS_LOCK_TITLE   = 0x7f990001;
     private static final int ID_STATUS_LOCK_SUMMARY = 0x7f990002;
@@ -73,6 +74,8 @@ public final class ExtraPrefsUI {
     private static final int ID_CUSTOM_WIDGETS_SUM       = 0x7f990020;
     private static final int ID_DESKTOP_FOLDERS_TITLE    = 0x7f990021;
     private static final int ID_DESKTOP_FOLDERS_SUM      = 0x7f990022;
+    private static final int ID_XIAOAI_MEMORY_TITLE      = 0x7f990023;
+    private static final int ID_XIAOAI_MEMORY_SUM        = 0x7f990024;
 
     private static final Map<Integer, String> STRINGS = new HashMap<>();
     private static final String[] DEFAULT_TRUE_KEYS = {
@@ -88,7 +91,8 @@ public final class ExtraPrefsUI {
             KEY_HYPER_VIEW_SCALE_FIX,
             KEY_OUTER_SHELL_LETTERBOX_FIX,
             KEY_FLIPHOME_CUSTOM_WIDGETS,
-            KEY_FLIPHOME_DESKTOP_FOLDERS
+            KEY_FLIPHOME_DESKTOP_FOLDERS,
+            KEY_XIAOAI_OUTER_MEMORY_FIX
     };
 
     public static final String VIRTUAL_PKG_DESKTOP_FOLDER = "外屏桌面文件夹";
@@ -141,6 +145,8 @@ public final class ExtraPrefsUI {
         STRINGS.put(ID_CUSTOM_WIDGETS_SUM, "在外屏小部件设置中新增仿内屏大文件夹卡片（与系统音乐/日历小部件同款柔光玻璃质感）");
         STRINGS.put(ID_DESKTOP_FOLDERS_TITLE, "外屏桌面文件夹（3 列布局）");
         STRINGS.put(ID_DESKTOP_FOLDERS_SUM, "在外屏横向 3 图标桌面中支持文件夹折叠与仿内屏 3 列毛玻璃展开弹层");
+        STRINGS.put(ID_XIAOAI_MEMORY_TITLE, "外屏解除小爱记忆限制");
+        STRINGS.put(ID_XIAOAI_MEMORY_SUM, "外屏触发小红书等收藏自动同步/AI键/三指上滑记忆时，不再上报 Phone_Simple 简化模式（需勾选超级小爱作用域并重启小爱）");
         STRINGS.put(0x7f090067, "MixFlipMod 派生版：外屏布局、输入法与音乐适配\n由collasong修改定制os4相关内容");
     }
 
@@ -549,6 +555,14 @@ public final class ExtraPrefsUI {
                 Integer.valueOf(ID_DIALER_SUMMARY), null, 24));
         bbPrefsField.set(contactsBb, contactsList);
 
+        // 4.1 新增 com.miui.voiceassist 分组：外屏解除小爱记忆限制
+        Object voiceassistBb = allocateInstance(bbCls);
+        bbPkgField.set(voiceassistBb, "com.miui.voiceassist");
+        List<Object> voiceassistList = new ArrayList<>();
+        voiceassistList.add(k21Ctor.newInstance(KEY_XIAOAI_OUTER_MEMORY_FIX, ID_XIAOAI_MEMORY_TITLE,
+                Integer.valueOf(ID_XIAOAI_MEMORY_SUM), null, 24));
+        bbPrefsField.set(voiceassistBb, voiceassistList);
+
         Field cbIField = cbCls.getDeclaredField("i");
         cbIField.setAccessible(true);
         List<Object> iList = new ArrayList<>((List<Object>) cbIField.get(null));
@@ -628,6 +642,7 @@ public final class ExtraPrefsUI {
         }
 
         iList.add(qmCtor.newInstance(contactsBb));
+        iList.add(qmCtor.newInstance(voiceassistBb));
         cbIField.set(null, iList);
 
         Field cbJField = cbCls.getDeclaredField("j");
@@ -638,6 +653,7 @@ public final class ExtraPrefsUI {
         jList.add(desktopFolderBb);
         jList.add(widgetFolderBb);
         jList.add(contactsBb);
+        jList.add(voiceassistBb);
 
         sInjected = true;
         Log.i(TAG, "injected extra switches & removed gallery/personalassistant");

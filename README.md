@@ -14,6 +14,7 @@
 - **微信输入法 4.0.1+ 双旋转适配**（`WeTypeOuterHook`）：正置 `810px` 避让、倒置（`rot==2`）`1208px` 全宽 + 同步防跳动 + 高度修正。
 - **外屏拨号盘对齐 & 网易云/计算器修复**（`DialerOuterHook` / `NetEaseOuterHook` / `CalculatorOuterHook`）：拦截网易云外屏 `ViewRootImpl.scrollToRectOrFocus` 异常负向滚动（根治顶部黑边、双重留白及底部导航栏被顶出屏幕）。
 - **合盖外屏唤醒小爱直达陪伴模式**（`OuterXiaoAiStandbyHook`）：合盖态长按电源键等快捷方式唤醒超级小爱时，直接进入 Standby 实时语音陪伴。
+- **外屏解除小爱记忆限制（v1.5.6 新增）**（`OuterXiaoAiMemoryHook`）：外屏触发小红书等收藏自动同步、AI 键或三指上滑记忆时，仅在记忆请求窗口内抑制 `Phone_Simple` 简化模式上报，不影响外屏小爱悬浮窗布局。
 - **外屏倒置应用卡片动画修正**（`HyperViewScaleFixHook`）：在 `com.android.systemui`（WMShell）侧对 `view_scale_remote_transition` 做坐标预补偿，修复外屏摄像头朝上（`ROTATION_180`）时小红书、B 站等「哪里点开哪里返回」动画偏移，无需额外勾选第三方应用作用域。
 - **外屏侧边补色防黑屏闪白**（`OuterShellLetterboxFixHook`）：在 `com.android.systemui`（WMShell）侧拦截外屏 `1208×1392` 下 `MiuiShellLetterboxManagerImpl` 误叠加的纯黑 `ShellLetterboxSurface`，根治半透明子页/弹窗/输入法触发的侧边变黑卡死与小部件闪白屏（全机应用通用，内屏不受影响）。
 - **外屏桌面文件夹（v1.5.0 新增）**（`FlipDesktopFolderHook` / `FlipFolderPopup` / `FlipFolderStore`）：
@@ -31,6 +32,11 @@
   - 点开即可查看每个文件夹的实时预览与各项设置；选择应用与去重支持实时搜索、已勾选置顶、自动过滤其他文件夹应用与清晰状态分行提示，排序独立成页。
 
 ## 版本更新记录
+
+### v1.5.6 (`22-1.5.6`)
+- **新增 / 修复**：新增「外屏解除小爱记忆限制」（`com.miui.voiceassist` → `voiceassist_outer_memory_fix`，默认开启）。解决外屏合盖态在小红书等 App 点击收藏触发「自动同步收藏 / 小爱记忆」时，因超级小爱向云端上报 `Sys.DeviceState.mode = "Phone_Simple"` 而被拦截播报「当前屏幕状态不支持该功能，请切换至竖屏使用」的问题。
+- **优化**：仅在 `VoiceService.triggerMemoryWithScreenshot(...)` 触发的短窗口内（覆盖 `favorite_auto_sync` / `ai_physical_key` / `three_gesture_up` / `memory`）且执行 `j0.generateDeviceState(...)` 期间临时抑制 `isFlipDeviceOuterScreen()`，并在 `after` 兜底清除 `Phone_Simple`，完全不影响外屏小爱悬浮窗与普通卡片布局。
+- **作用域**：`META-INF/xposed/scope.list` 与 `xposed_scope` 补充声明 `com.miui.voiceassist`（升级后请在 LSPosed 中勾选「超级小爱」并重启小爱进程）。
 
 ### v1.5.5 (`21-1.5.5`)
 - **修复**：彻底解决 HyperOS 4 下「隐藏外屏状态栏时钟」失效及开关切换不即时生效的问题（适配 `HomeStatusBarViewBinderInjector`、`Clock` / `MiuiClock`、`TinyMiuiClockView` 与 `DisplayMetrics` 外屏判定，并接入配置变更实时监听）。

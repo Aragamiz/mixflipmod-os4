@@ -39,8 +39,8 @@ if (![System.IO.Path]::IsPathRooted($KsFile)) { $KsFile = (Resolve-Path (Join-Pa
 if (!$KeyAlias) { $KeyAlias = "flipclock" }
 
 $TargetPkg = "io.github.aragamiz.mixflipmod_os4"
-$TargetVerCode = "21"
-$TargetVer = "1.5.5"
+$TargetVerCode = "22"
+$TargetVer = "1.5.6"
 $ReleaseTag = "$TargetVerCode-$TargetVer"
 $ReleaseDir = Join-Path $Here ("release\" + $ReleaseTag)
 New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
@@ -190,7 +190,7 @@ with zipfile.ZipFile('base_mod.apk', 'r') as zin, zipfile.ZipFile('unsigned.apk'
         name = item.filename
         if name.startswith('META-INF/') and (name.endswith('.SF') or name.endswith('.RSA') or name.endswith('.MF')):
             continue
-        if name in ('classes.dex', 'classes2.dex', 'META-INF/xposed/java_init.list'):
+        if name in ('classes.dex', 'classes2.dex', 'META-INF/xposed/java_init.list', 'META-INF/xposed/scope.list'):
             continue
         content = zin.read(name)
         if name == 'AndroidManifest.xml':
@@ -199,6 +199,11 @@ with zipfile.ZipFile('base_mod.apk', 'r') as zin, zipfile.ZipFile('unsigned.apk'
         elif name == 'assets/widgets/mixflipmod_flip2_trio.mtz':
             content = patch_trio_mtz(content)
         zout.writestr(item, content)
+    orig_scope = zin.read('META-INF/xposed/scope.list').decode('utf-8').replace('\r\n', '\n').strip()
+    scope_lines = [ln.strip() for ln in orig_scope.split('\n') if ln.strip()]
+    if 'com.miui.voiceassist' not in scope_lines:
+        scope_lines.append('com.miui.voiceassist')
+    zout.writestr('META-INF/xposed/scope.list', '\n'.join(scope_lines) + '\n', compress_type=zipfile.ZIP_DEFLATED)
     zout.write('patched_classes.dex', 'classes.dex', compress_type=zipfile.ZIP_DEFLATED)
     zout.write('dex/classes.dex', 'classes2.dex', compress_type=zipfile.ZIP_DEFLATED)
     zout.writestr('META-INF/xposed/java_init.list', 'll0\ncom.collasong.flipextra.MixFlipExtraModule\n', compress_type=zipfile.ZIP_DEFLATED)
